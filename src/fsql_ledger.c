@@ -136,6 +136,9 @@
  *     The storage VFS + HMAC envelope below are community code.
  *   - fractal_audit_log takes TEXT (SQLite has no jsonb); the payload is
  *     stored verbatim, not re-parsed into jsonb.
+ *   - The first entry a database's chain receives also records the work
+ *     limits in force: one entry per limit whose value differs from its
+ *     default, so a change of a bound is attributable from the chain alone.
  *   - Mutating functions return 'ok' TEXT so the SQLite surface has a
  *     uniform success value.
  * ---------------------------------------------------------------------- */
@@ -190,6 +193,7 @@ typedef struct FsqlLedgerCtx {
     uint32_t       magic;  /* FSQL_LEDGER_CTX_MAGIC (lifetime canary)  */
     FsqlState     *st;     /* owning state (reads cfg live); outlives us*/
     FsqlLedgerSlot slot[FSQL_LEDGER_MAX_KIND + 1];  /* indexed by kind  */
+    int            work_limits_recorded; /* the work limits in force are already in the chain */
 } FsqlLedgerCtx;
 
 /* Validate + downcast the user_ctx the engine hands back. */
@@ -1470,6 +1474,106 @@ static char *ledger_json_escape(const char *s) {
     return out;
 }
 
+/* The chain document for one audit entry: {"type": <type>, "entry": <payload>}
+ * with the actor attribution inside the "entry" value -- an object payload
+ * gets the actor block as its last member, a scalar or an array payload is
+ * wrapped so the actor has somewhere to live. The outer shape is the same for
+ * every entry. Returns a malloc'd document, or NULL on out of memory. */
+static char *ledger_build_record(const char *entry_type, const char *payload,
+                                 size_t plen, const char *actor) {
+    char *etype = ledger_json_escape(entry_type);
+    if (!etype) return NULL;
+    char *actor_esc = ledger_json_escape(actor);
+    if (!actor_esc) {
+        free(etype);
+        return NULL;
+    }
+    /* Where the actor block goes: inside the "entry" value, before the closing
+     * brace of an object payload, or wrapping a scalar/array payload. The outer
+     * {"type","entry"} shape is unchanged. */
+    const char *pb = payload, *pe = payload + plen;
+    while (pb < pe && (*pb == ' ' || *pb == '\t' || *pb == '\n' || *pb == '\r')) pb++;
+    while (pe > pb && (pe[-1] == ' ' || pe[-1] == '\t' || pe[-1] == '\n' || pe[-1] == '\r')) pe--;
+    int is_obj = (pb < pe && *pb == '{' && pe[-1] == '}');
+    int obj_empty = 0;
+    if (is_obj) {
+        const char *q = pb + 1;
+        while (q < pe - 1 && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+        obj_empty = (q == pe - 1);
+    }
+    /* Sized from the escaped actor: a control character expands to six bytes, so a
+     * fixed buffer would truncate the block into invalid JSON and defeat redaction. */
+    size_t actor_cap = strlen(actor_esc) + sizeof("{\"client\":\"\",\"attested\":false}") + 1;
+    char *actor_blk = (char *)malloc(actor_cap);
+    if (!actor_blk) {
+        free(actor_esc); free(etype);
+        return NULL;
+    }
+    snprintf(actor_blk, actor_cap, "{\"client\":\"%s\",\"attested\":false}", actor_esc);
+    free(actor_esc);
+    size_t js_len = sizeof("{\"type\":\"\",\"entry\":{\"value\":,\"_actor\":}}") +
+                    strlen(etype) + plen + strlen(actor_blk) + 8;
+    char *js = (char *)malloc(js_len);
+    if (!js) {
+        free(actor_blk);
+        free(etype);
+        return NULL;
+    }
+    if (is_obj && !obj_empty)
+        snprintf(js, js_len, "{\"type\":\"%s\",\"entry\":%.*s,\"_actor\":%s}}",
+                 etype, (int)((pe - 1) - pb), pb, actor_blk);
+    else if (is_obj)
+        snprintf(js, js_len, "{\"type\":\"%s\",\"entry\":{\"_actor\":%s}}", etype, actor_blk);
+    else
+        snprintf(js, js_len, "{\"type\":\"%s\",\"entry\":{\"value\":%.*s,\"_actor\":%s}}",
+                 etype, (int)(pe - pb), pb, actor_blk);
+    free(actor_blk);
+    free(etype);
+    return js;
+}
+
+/* The work limits in force, recorded in the chain: one entry per limit whose
+ * value in force differs from its default, naming the limit, the value, the
+ * default and the ceiling. The numbers are read from the engine, so a record
+ * states the bounds that actually applied.
+ *
+ * Written the first time this database's chain is written to; the flag on the
+ * ledger context keeps it from being written again. The configuration of a
+ * database is recorded once, when it first appears in the chain.
+ *
+ * The record carries the limit names and the numbers only, so it is stored as
+ * it is: redaction is for the text an agent produced, and redacting it would
+ * hide the names that make the record readable.
+ *
+ * The caller holds the write transaction (the audit append path takes it). */
+static int ledger_record_work_limits(FsqlLedgerCtx *lc, char *err, size_t err_cap) {
+    FsqlWorkLimit limits[FSQL_WORK_LIMIT_COUNT];
+    int n = fsql_work_limits_in_force(limits, FSQL_WORK_LIMIT_COUNT);
+    int i;
+    for (i = 0; i < n; i++) {
+        char payload[192];
+        char *js;
+        if (limits[i].value == limits[i].deflt) continue;   /* the default stands */
+        snprintf(payload, sizeof payload,
+                 "{\"limit\":\"%s\",\"value\":%llu,\"default\":%llu,\"ceiling\":%llu}",
+                 limits[i].name,
+                 (unsigned long long)limits[i].value,
+                 (unsigned long long)limits[i].deflt,
+                 (unsigned long long)limits[i].ceiling);
+        js = ledger_build_record("work_limit", payload, strlen(payload), lc->st->actor);
+        if (!js) {
+            snprintf(err, err_cap, "fractalsql: out of memory");
+            return -1;
+        }
+        if (ledger_chain_insert(lc, 2, js, strlen(js), err, err_cap) != 0) {
+            free(js);
+            return -1;
+        }
+        free(js);
+    }
+    return 0;
+}
+
 /* fractal_audit_log(entry_type TEXT, payload TEXT): append a
  * provenance record to the general decision-audit chain (kind=2, an
  * independent chain alongside kind=1's QTL blobs, same table, same
@@ -1499,7 +1603,7 @@ static void ledger_audit_log_fn(sqlite3_context *sctx, int argc,
     FSQL_REFUSE_IN_GENERATED_SQL(sctx, st, "fractal_audit_log");
     if (ledger_destructive_blocked(sctx, st)) return;     /* The latch covers the audit append. */
     if (ledger_ensure_ent(st, sctx) != 0) return;
-    const FsqlLedgerCtx *lc = ledger_ctx_of(st->ledger_ctx);
+    FsqlLedgerCtx *lc = ledger_ctx_of(st->ledger_ctx);
     if (!lc) {
         sqlite3_result_error(sctx, "fractalsql: ledger context invalid", -1);
         return;
@@ -1546,61 +1650,11 @@ static void ledger_audit_log_fn(sqlite3_context *sctx, int argc,
         }
     }
 
-    char *etype = ledger_json_escape(entry_type);
-    if (!etype) {
-        sqlite3_result_error(sctx, "fractalsql: out of memory", -1);
-        return;
-    }
-    char *actor_esc = ledger_json_escape(st->actor);
-    if (!actor_esc) {
-        free(etype);
-        sqlite3_result_error(sctx, "fractalsql: out of memory", -1);
-        return;
-    }
-    size_t plen = strlen(payload);
-    /* Where the actor block goes: inside the "entry" value, before the closing
-     * brace of an object payload, or wrapping a scalar/array payload. The outer
-     * {"type","entry"} shape is unchanged. */
-    const char *pb = payload, *pe = payload + plen;
-    while (pb < pe && (*pb == ' ' || *pb == '\t' || *pb == '\n' || *pb == '\r')) pb++;
-    while (pe > pb && (pe[-1] == ' ' || pe[-1] == '\t' || pe[-1] == '\n' || pe[-1] == '\r')) pe--;
-    int is_obj = (pb < pe && *pb == '{' && pe[-1] == '}');
-    int obj_empty = 0;
-    if (is_obj) {
-        const char *q = pb + 1;
-        while (q < pe - 1 && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
-        obj_empty = (q == pe - 1);
-    }
-    /* Sized from the escaped actor: a control character expands to six bytes, so a
-     * fixed buffer would truncate the block into invalid JSON and defeat redaction. */
-    size_t actor_cap = strlen(actor_esc) + sizeof("{\"client\":\"\",\"attested\":false}") + 1;
-    char *actor_blk = (char *)malloc(actor_cap);
-    if (!actor_blk) {
-        free(actor_esc); free(etype);
-        sqlite3_result_error(sctx, "fractalsql: out of memory", -1);
-        return;
-    }
-    snprintf(actor_blk, actor_cap, "{\"client\":\"%s\",\"attested\":false}", actor_esc);
-    free(actor_esc);
-    size_t js_len = sizeof("{\"type\":\"\",\"entry\":{\"value\":,\"_actor\":}}") +
-                    strlen(etype) + plen + strlen(actor_blk) + 8;
-    char *js = (char *)malloc(js_len);
+    char *js = ledger_build_record(entry_type, payload, strlen(payload), st->actor);
     if (!js) {
-        free(actor_blk);
-        free(etype);
         sqlite3_result_error(sctx, "fractalsql: out of memory", -1);
         return;
     }
-    if (is_obj && !obj_empty)
-        snprintf(js, js_len, "{\"type\":\"%s\",\"entry\":%.*s,\"_actor\":%s}}",
-                 etype, (int)((pe - 1) - pb), pb, actor_blk);
-    else if (is_obj)
-        snprintf(js, js_len, "{\"type\":\"%s\",\"entry\":{\"_actor\":%s}}", etype, actor_blk);
-    else
-        snprintf(js, js_len, "{\"type\":\"%s\",\"entry\":{\"value\":%.*s,\"_actor\":%s}}",
-                 etype, (int)(pe - pb), pb, actor_blk);
-    free(actor_blk);
-    free(etype);
 
     /* Redact the text the entry carries before it is appended. The
      * question an agent was asked, the SQL it generated, the analysis it
@@ -1627,8 +1681,23 @@ static void ledger_audit_log_fn(sqlite3_context *sctx, int argc,
         sqlite3_result_error(sctx, err, -1);
         return;
     }
-    if (ledger_ensure_table(lc, err, sizeof err) != 0 ||
-        ledger_chain_insert(lc, 2, js, strlen(js), err, sizeof err) != 0) {
+    if (ledger_ensure_table(lc, err, sizeof err) != 0) {
+        ledger_tx_exec(lc, "ROLLBACK", err, sizeof err);
+        free(js);
+        sqlite3_result_error(sctx, err, -1);
+        return;
+    }
+    /* The configuration this database was opened with is recorded with the
+     * first entry: the work limits in force, so that a change of a bound is
+     * attributable from the chain alone. */
+    if (!lc->work_limits_recorded &&
+        ledger_record_work_limits(lc, err, sizeof err) != 0) {
+        ledger_tx_exec(lc, "ROLLBACK", err, sizeof err);
+        free(js);
+        sqlite3_result_error(sctx, err, -1);
+        return;
+    }
+    if (ledger_chain_insert(lc, 2, js, strlen(js), err, sizeof err) != 0) {
         ledger_tx_exec(lc, "ROLLBACK", err, sizeof err);
         free(js);
         sqlite3_result_error(sctx, err, -1);
@@ -1639,6 +1708,7 @@ static void ledger_audit_log_fn(sqlite3_context *sctx, int argc,
         sqlite3_result_error(sctx, err, -1);
         return;
     }
+    lc->work_limits_recorded = 1;
     sqlite3_result_text(sctx, "ok", -1, SQLITE_STATIC);
 }
 

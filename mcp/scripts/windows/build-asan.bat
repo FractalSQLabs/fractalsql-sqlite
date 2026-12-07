@@ -53,10 +53,27 @@ if not exist "%SQLITE_DIR%\sqlite3.c" (
 
 if not exist "%OUTDIR%" mkdir "%OUTDIR%"
 
+rem The linker reuses an output PDB left by an earlier build when it finds
+rem one, and a PDB written by a different toolchain (an older MSVC, or
+rem clang-cl) carries a format the current linker refuses: LNK1207
+rem "incompatible PDB format ... delete and rebuild" -- a build failure
+rem with nothing wrong in the source, and one that recurs on every run
+rem until the file is removed by hand. The PDB is an output of the link
+rem below, so remove the previous one before building.
+if exist "%OUTDIR%\fractalsql-sqlite-mcp.pdb" del /q "%OUTDIR%\fractalsql-sqlite-mcp.pdb"
+
+rem /Zi also makes the COMPILER write a debug database, and it defaults to
+rem vc140.pdb in the working directory -- the repository root, for this
+rem harness -- where it is untracked litter and where a copy left by an older
+rem MSVC breaks the next build with C1051 ("program database file ... has an
+rem obsolete format, delete it and recompile"). Keep it in this build's own
+rem output directory and start from a clean one.
+if exist "%OUTDIR%\vc140.pdb" del /q "%OUTDIR%\vc140.pdb"
+
 rem /DNOMINMAX suppresses windows.h's function-like min()/max() macros so they
 rem do not rewrite std::min/std::max -- see build.bat for the full rationale.
-cl.exe /nologo /std:c++17 /utf-8 /EHsc /MT /Od /W3 /Zi /fsanitize=address /DNOMINMAX ^
-  /DFSQL_MCP_VERSION="\"2.0.15\"" ^
+cl.exe /nologo /std:c++17 /utf-8 /EHsc /MT /Od /W3 /Zi /Fd"%OUTDIR%\vc140.pdb" /fsanitize=address /DNOMINMAX ^
+  /DFSQL_MCP_VERSION="\"2.0.16\"" ^
   /I "%MCP_DIR%\vendor" /I "%MCP_DIR%\src" /I "%SQLITE_DIR%" ^
   /I "%OPENSSL_DIR%\include" ^
   "%SQLITE_DIR%\sqlite3.c" ^

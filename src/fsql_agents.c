@@ -916,12 +916,14 @@ static int agents_validate_sfs_params(int dim, int iterations, int pop_size,
         return -1;
     }
     /* Each factor is in range, but the cost is their product. */
+    const unsigned long long search_work_limit =
+        fsql_limit_in_force(FSQL_LIMIT_SEARCH_WORK, FSQL_SEARCH_MAX_WORK);
     if ((unsigned long long)iterations * (unsigned long long)pop_size *
-        (unsigned long long)diff_f * (unsigned long long)dim > FSQL_SEARCH_MAX_WORK) {
+        (unsigned long long)diff_f * (unsigned long long)dim > search_work_limit) {
         agents_set_err(err, err_cap,
                        "fractalsql: search too large (iterations x "
                        "population_size x diffusion_factor x dim exceeds %llu)",
-                       FSQL_SEARCH_MAX_WORK);
+                       search_work_limit);
         return -1;
     }
     return 0;
@@ -1995,12 +1997,13 @@ static const char *agents_statement_class_error(sqlite3_stmt *stmt,
  * header comment). Returns NULL when the statement passes, else a
  * malloc'd rejection reason to feed back to the next GENERATE attempt
  * (the t2s_check_allowlist contract). */
-static char *agents_check_allowlist(const FsqlState *st, const char *sql, int *rejected) {
+static char *agents_check_allowlist(const FsqlState *st, const char *sql, int will_execute, int *rejected) {
     sqlite3_stmt *stmt = NULL;
     *rejected = 0;
     const char *tail = NULL;
     FsqlT2sDeny deny;
     fsql_t2s_deny_begin(st->db, &deny);
+    deny.deny_model = will_execute && fsql_auto_execute_is(st, "strict");
     int rc = sqlite3_prepare_v2(st->db, sql, -1, &stmt, &tail);
     fsql_t2s_deny_end(st->db);
     if (rc != SQLITE_OK) {
@@ -2009,7 +2012,10 @@ static char *agents_check_allowlist(const FsqlState *st, const char *sql, int *r
         size_t need = strlen(msg) + 160;
         char *out = (char *)malloc(need);
         if (out) {
-            if (deny.denied)
+            if (deny.model)
+                snprintf(out, need, "statement calls %s(), which calls the model; auto_execute 'strict' does not permit that "
+                         "in a statement to be run", deny.model);
+            else if (deny.denied)
                 snprintf(out, need, "statement calls %s...(), a function that changes state or reaches outside the "
                          "database, which generated SQL may not do", deny.denied);
             else
@@ -2158,7 +2164,7 @@ static int agents_exec_select_json(const FsqlState *st, const char *sql,
  *         filled, caller must agents_result_err and stop. */
 static int agents_sql_generate_attempt(FsqlState *st, const char *question,
                                        const char *schema_ctx,
-                                       int allow_writes,
+                                       int allow_writes, int will_execute,
                                        char **final_sql, char **feedback,
                                        char *err, size_t err_cap) {
     StrBuf prompt;
@@ -2205,7 +2211,7 @@ static int agents_sql_generate_attempt(FsqlState *st, const char *question,
     if (!*final_sql) return -1;
 
     int rejected = 0;
-    char *allow_err = agents_check_allowlist(st, *final_sql, &rejected);
+    char *allow_err = agents_check_allowlist(st, *final_sql, will_execute, &rejected);
     free(*feedback);
     *feedback = allow_err;
     return rejected ? 0 : 1;
@@ -2237,6 +2243,12 @@ static void fractal_sql_agent_fn(sqlite3_context *ctx, int argc,
     int auto_execute = 0;
     if (argc >= 4 && sqlite3_value_type(argv[3]) != SQLITE_NULL)
         auto_execute = fsql_value_int(argv[3]) != 0;
+    if (auto_execute && fsql_auto_execute_is(st, "off")) {
+        sqlite3_result_error(ctx,
+            "fractalsql: fractal_sql_agent: execution is disabled (auto_execute is 'off'); call with auto_execute = 0 "
+            "to get the validated SQL without running it", -1);
+        return;
+    }
     /* max_retries <= 0 always allows at least one attempt. */
     if (max_retries < 1) max_retries = 1;
     if (max_retries > FSQL_AGENTS_MAX_RETRIES) max_retries = FSQL_AGENTS_MAX_RETRIES;
@@ -2290,7 +2302,7 @@ static void fractal_sql_agent_fn(sqlite3_context *ctx, int argc,
         attempt++;
 
         int src = agents_sql_generate_attempt(st, question, schema_ctx,
-                                              allow_writes, &final_sql,
+                                              allow_writes, auto_execute, &final_sql,
                                               &feedback, err, sizeof err);
         if (src == -1) {
             free(final_sql);
@@ -2980,11 +2992,15 @@ static void fractal_detect_loop_fn(sqlite3_context *ctx, int argc,
         return;
     }
     /* Every state is fingerprinted: the whole log costs total x n_bits draws. */
-    if ((size_t)total > (size_t)FSQL_FINGERPRINT_MAX_WORK / (size_t)n_bits) {
+    const unsigned long long fingerprint_work_limit =
+        fsql_limit_in_force(FSQL_LIMIT_FINGERPRINT_WORK, FSQL_FINGERPRINT_MAX_WORK);
+    if ((size_t)total > (size_t)fingerprint_work_limit / (size_t)n_bits) {
         free(flat);
-        agents_result_err(ctx,
-            "fractal_agent_detect_loop: state_log length x n_bits must not "
-            "exceed 268435456");
+        char buf[160];
+        snprintf(buf, sizeof buf,
+                 "fractal_agent_detect_loop: state_log length x n_bits must "
+                 "not exceed %llu", fingerprint_work_limit);
+        agents_result_err(ctx, buf);
         return;
     }
 

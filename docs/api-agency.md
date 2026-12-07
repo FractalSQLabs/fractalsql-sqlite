@@ -1162,7 +1162,7 @@ fractal_sql_agent(
 - `retry_count`: Number of correction loops performed.
 - `result_json`: JSON representation of the query results (if `auto_execute` was set).
 
-With `auto_execute`, the statement runs read-only, and while it runs the functions that change configuration, write to a table or call the reasoning endpoint refuse to run: `fractal_config_set`, the ledger write functions, `fractal_embed`, `fractal_reason`, the vectorizer functions and the agents themselves. A generated statement that calls one is reported as `"execution_failed"`.
+With `auto_execute`, the statement runs read-only, and while it runs the functions that change configuration or write to a table refuse to run: `fractal_config_set`, the ledger write functions, the vectorizer functions and the agents themselves. Under the default `auto_execute` config value, `strict`, the functions that call the model (`fractal_embed`, `fractal_reason`) are refused too; see [Running generated SQL](text-to-sql-setup.md#running-generated-sql).
 
 The agents that call the reasoning endpoint, and the functions that write, are not marked `SQLITE_INNOCUOUS`. On a connection with `trusted_schema` off, SQLite therefore refuses to run them inside a view, trigger or `CHECK` constraint; call them from a top-level statement instead.
 

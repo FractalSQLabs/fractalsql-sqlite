@@ -529,7 +529,7 @@ int fsql_reasoning_generate(FsqlState *st, int tier, const char *query,
         set_err(err, err_cap, "fractalsql: not initialized");
         return -1;
     }
-    if (st->generated_sql_depth > 0) {
+    if (st->generated_sql_depth > 0 && !fsql_auto_execute_is(st, "on")) {
         set_err(err, err_cap,
                 "fractalsql: the reasoning endpoint is not permitted from "
                 "model-generated SQL");

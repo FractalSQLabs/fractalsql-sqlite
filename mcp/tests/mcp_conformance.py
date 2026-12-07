@@ -702,8 +702,17 @@ def legacy_probe(port, pname):
     resp = anon.legacy("tools/list")
     out["T03"] = (resp.status == 400, "status=%s" % resp.status)
 
-    resp = client.legacy("tools/list",
-                         extra_headers=[("Mcp-Session-Id", "no-such-session")])
+    # The bogus session id REPLACES the client's own rather than joining it:
+    # a request that carries the same single-valued header twice is
+    # ambiguous framing, and the server refuses it with a 400 before it
+    # ever looks at the session -- which is a different rule from the one
+    # this check is about (an unknown session id is 404). A client that
+    # never had a session (the dual profiles' fallback path) sent the
+    # header once, and passed for the wrong reason.
+    saved_session = client.session_id
+    client.session_id = "no-such-session"
+    resp = client.legacy("tools/list")
+    client.session_id = saved_session
     out["T04"] = (resp.status == 404, "status=%s" % resp.status)
 
     first = request(port, "DELETE", "/mcp",

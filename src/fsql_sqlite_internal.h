@@ -91,7 +91,10 @@ static inline int fsql_clamp_to_int(sqlite3_int64 n)
  *   search:    iterations x population_size x diffusion_factor x dim (about
  *              30 ns a unit, so 2^31 is roughly a minute);
  *   subset:    items x k (about 3 us a unit, 2^24 is roughly a minute);
- *   periodogram: series length, an FFT (2^20 is a few seconds). */
+ *   periodogram: series length, an FFT (2^20 is a few seconds).
+ * These are the defaults. The bound in force is the engine's, which the host
+ * may raise from the environment; fsql_limit_in_force() reads it, so the check
+ * this extension makes before the work and the check the engine makes agree. */
 #define FSQL_SEARCH_MAX_WORK        2147483648ULL
 #define FSQL_SUBSET_MAX_WORK        16777216ULL
 #define FSQL_PERIODOGRAM_MAX_SAMPLES 1048576
@@ -102,9 +105,47 @@ static inline int fsql_clamp_to_int(sqlite3_int64 n)
  * as the core's. */
 #define FSQL_FINGERPRINT_MAX_WORK 268435456
 
+/* The work limit in force for a bound. The engine holds the limit
+ * process-wide and the host may raise it from the environment, so the bound
+ * is read from the engine rather than kept here: the check this extension
+ * makes before the work and the check the engine makes then agree. The
+ * default stands if the engine cannot say which limit is in force. */
+static inline unsigned long long
+fsql_limit_in_force(fsql_limit_t which, unsigned long long dflt)
+{
+    uint64_t v = 0;
+    if (fsql_limit_get(which, &v, NULL, NULL) != FSQL_OK) {
+        return dflt;
+    }
+    return (unsigned long long)v;
+}
+
+/* The work limits the engine holds, as this port reports them: the name each
+ * limit is recorded under in the audit chain, the wording the operator log
+ * line uses, and the three numbers the engine reports for it -- the value in
+ * force, the default that would otherwise apply, and the ceiling it may not
+ * pass. The numbers are read from the engine, never written down here, so a
+ * record always states the bounds that actually apply. */
+typedef struct FsqlWorkLimit {
+    const char  *name;      /* the record's limit name ("search_work")  */
+    const char  *label;     /* the log line's wording ("search work")    */
+    fsql_limit_t which;
+    uint64_t     value;     /* the limit in force                        */
+    uint64_t     deflt;     /* the default it would otherwise have       */
+    uint64_t     ceiling;   /* the highest value it may be raised to     */
+} FsqlWorkLimit;
+
+/* How many work limits this port reports. */
+#define FSQL_WORK_LIMIT_COUNT 5
+
+/* Fills `out` with the limits in force, in the order they are reported, and
+ * returns how many were read: a limit the engine does not know is left out
+ * and the others still are. */
+int fsql_work_limits_in_force(FsqlWorkLimit *out, size_t count);
+
 /* Extension version. Single source of truth for fractal_version()
  * and the smoke gate; bumped in lockstep with packaging scripts. */
-#define FSQL_SQLITE_VERSION_STR   "2.0.15"
+#define FSQL_SQLITE_VERSION_STR   "2.0.16"
 #define FSQL_SQLITE_EDITION_STR   "Community"
 
 /* SFS tuning: same values the pre-2.x path used. */
@@ -251,6 +292,7 @@ typedef struct FsqlConfig {
     char *ledger_retention;          /* "fade"|"exact" (enterprise ledger retention)  */
     char *t2s_allowed_statements;    /* "select"|"select_insert_update"*/
     int   t2s_use_review;            /* bool: extra LLM review pass    */
+    char *auto_execute;              /* "off"|"on"|"strict" (default)  */
     char *enterprise_lib;            /* enterprise core .so/.dll path  */
     char *enterprise_ledger_key;     /* HMAC key for ledger blobs      */
     int   enterprise_require_signature; /* bool                        */
@@ -371,6 +413,25 @@ typedef struct FsqlState {
     int          best_valid;
     uint64_t     best_hash;          /* FNV-1a of the cached query     */
 } FsqlState;
+
+/* auto_execute: "off" refuses a request to run model-written SQL; "strict" (the default) also keeps a statement that is
+ * run away from the model; "on" runs it with the model available. Anything unset counts as strict. */
+static inline int fsql_auto_execute_is(const FsqlState *st, const char *mode) {
+    const char *v = st->cfg.auto_execute ? st->cfg.auto_execute : "strict";
+    while (*v && *v == *mode) { v++; mode++; }
+    return *v == *mode;
+}
+
+/* Refuses a function that reaches the model while model-written SQL runs, unless auto_execute is "on". */
+#define FSQL_REFUSE_MODEL_IN_GENERATED_SQL(ctx, st, name)                    \
+    do {                                                                     \
+        if ((st) && (st)->generated_sql_depth > 0 &&                         \
+            !fsql_auto_execute_is((st), "on")) {                             \
+            sqlite3_result_error((ctx),                                      \
+                name " is not permitted from model-generated SQL", -1);      \
+            return;                                                          \
+        }                                                                    \
+    } while (0)
 
 /* Refuses the calling SQL function while the agent runs model-generated SQL.
  * `name` must be a string literal. A macro, not a function: it returns from
@@ -496,7 +557,11 @@ int fsql_t2s_register(sqlite3 *db, FsqlState *st);
  * configuration writers, ...): a SELECT of one is "read-only" to sqlite3_stmt_readonly, and would still write. While
  * deny is installed, sqlite3_prepare of a statement that calls one fails ("not authorized") and *denied_out names it.
  * Installing replaces any authorizer the connection already has, and end removes it. */
-typedef struct FsqlT2sDeny { const char *denied; } FsqlT2sDeny;
+typedef struct FsqlT2sDeny {
+    const char *denied;      /* a refused state-changing function, or NULL */
+    int         deny_model;  /* set after begin: also refuse the functions that reach the model */
+    const char *model;       /* the refused model function, or NULL */
+} FsqlT2sDeny;
 void fsql_t2s_deny_begin(sqlite3 *db, FsqlT2sDeny *deny);
 void fsql_t2s_deny_end(sqlite3 *db);
 int fsql_vectorizer_register(sqlite3 *db, FsqlState *st);

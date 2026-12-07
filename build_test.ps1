@@ -287,7 +287,10 @@ $script:DEFAULT_GATES = @('01', '02', '03', '04', '05', '06', '07', '08', '09', 
                           # emission, scripted replies, ledger payloads, rename, ledger env and
                           # analytics gates). They were wired into this runner but never
                           # scheduled, so they never ran on Windows.
-                          '59', '60', '61', '62', '63', '64')
+                          '59', '60', '61', '62', '63', '64',
+                          # The work-limits gate: a lowered limit refuses the call, and a
+                          # raised limit lets through a call the default would refuse.
+                          '65')
 $script:QUICK_GATES = @('01', '02')
 $script:FUZZ_GATES = @('21', '44')
 
@@ -514,7 +517,25 @@ function Sqlq {
         $out = & $script:Sqlite3 @base @Stmts 2>&1
     }
     $script:SqlqRc = $LASTEXITCODE
-    return [string](($out | ForEach-Object { "$_" }) -join "`n")
+    # The extension writes the work limits in force to the process's stderr when
+    # it loads: that line is the host's log, not the answer, so it is dropped here.
+    $kept = $out | Where-Object { "$_" -notlike 'fractalsql: work limits in force:*' }
+    return [string](($kept | ForEach-Object { "$_" }) -join "`n")
+}
+
+# Drop the extension's load-time work-limits log line from a captured run.
+#
+# The POSIX harness gets this for free: build_test.sh leaves the CLI's stderr
+# on the terminal and captures stdout only, so the line never enters a
+# captured value. PowerShell merges the two streams (2>&1), so the line has to
+# be dropped here -- otherwise every gate that compares a captured count
+# exactly (gate 18's persisted-embeddings count, for one) sees the log line
+# where the answer should be.
+function Drop-WorkLimitLog {
+    param([string]$Text)
+    if ($null -eq $Text) { return $Text }
+    $kept = $Text -split "`r?`n" | Where-Object { $_ -notlike 'fractalsql: work limits in force:*' }
+    return [string](($kept | ForEach-Object { "$_" }) -join "`n")
 }
 
 # Expect a clean SQL error containing $Want from a fresh connection;
@@ -781,6 +802,17 @@ function Build-AsanExtension {
         '/nologo', '/MT', '/O2', '/fsanitize=address', '/Zi', '/c',
         '/DWIN32', '/D_WINDOWS', '/DFSQL_STATIC'
     )
+    # /Zi writes the compiler's debug database to vc140.pdb in the working
+    # directory unless told otherwise, and a vc140.pdb left by an older MSVC
+    # carries a format the current compiler refuses: C1051 "program database
+    # file ... has an obsolete format, delete it and recompile" -- a build
+    # failure with nothing wrong in the source, and one that recurs on every
+    # run until the file is removed by hand. Put the PDB in this cell's own
+    # output directory (not the repository root, where it would also be
+    # untracked litter) and clear the previous one first.
+    $compilePdb = Join-Path $outDir 'fractalsql-compile.pdb'
+    if (Test-Path -LiteralPath $compilePdb) { Remove-Item -Force -LiteralPath $compilePdb }
+    $commonCompileArgs += "/Fd$compilePdb"
     if ($sovereignDefine) { $commonCompileArgs += $sovereignDefine }
     $commonCompileArgs += @("/I$sqliteDir", "/I$(Join-Path $script:Here 'include')", "/I$(Join-Path $script:Here 'src')")
 
@@ -795,6 +827,12 @@ function Build-AsanExtension {
         $objs += $obj
     }
 
+    # The linker reuses the PDB beside the DLL when it finds one there, and
+    # a PDB from another toolchain is LNK1207 ("incompatible PDB format").
+    # Same reasoning as the compile PDB above: it is an output of this
+    # link, so the previous one goes first.
+    $linkPdb = Join-Path $outDir 'fractalsql.pdb'
+    if (Test-Path -LiteralPath $linkPdb) { Remove-Item -Force -LiteralPath $linkPdb }
     $linkArgs = @('/nologo', '/LD') + $objs + @(
         "/Fe$dll",
         '/link', '/DEBUG',
@@ -831,6 +869,14 @@ function Build-UbsanExtension {
         '/nologo', '/MD', '/O2', '-fsanitize=undefined', '/Zi', '/c',
         '/DWIN32', '/D_WINDOWS', '/DFSQL_STATIC'
     )
+    # /Fd + a clean slate: see Build-AsanExtension's comment. A PDB written
+    # by a different toolchain has a format the compiler refuses (C1051),
+    # and the default location -- the working directory -- is the
+    # repository root, so the database is kept in this cell's output
+    # directory instead.
+    $compilePdb = Join-Path $outDir 'fractalsql-compile.pdb'
+    if (Test-Path -LiteralPath $compilePdb) { Remove-Item -Force -LiteralPath $compilePdb }
+    $commonCompileArgs += "/Fd$compilePdb"
     if ($sovereignDefine) { $commonCompileArgs += $sovereignDefine }
     $commonCompileArgs += @("/I$sqliteDir", "/I$(Join-Path $script:Here 'include')", "/I$(Join-Path $script:Here 'src')")
 
@@ -845,6 +891,12 @@ function Build-UbsanExtension {
         $objs += $obj
     }
 
+    # The linker reuses the PDB beside the DLL when it finds one there, and
+    # a PDB from another toolchain is LNK1207 ("incompatible PDB format").
+    # Same reasoning as the compile PDB above: it is an output of this
+    # link, so the previous one goes first.
+    $linkPdb = Join-Path $outDir 'fractalsql.pdb'
+    if (Test-Path -LiteralPath $linkPdb) { Remove-Item -Force -LiteralPath $linkPdb }
     $linkArgs = @('/nologo', '/LD') + $objs + @(
         "/Fe$dll",
         '/link', '/DEBUG',
@@ -960,8 +1012,8 @@ function Gate-01-Build {
 
 function Gate-02-Smoke {
     $ver = Sqlq 'SELECT fractal_version();'
-    if ($ver -eq '2.0.15') { Pass "02 smoke: version=$ver" }
-    else { Fail "02 smoke: version='$ver' (want 2.0.15)" }
+    if ($ver -eq '2.0.16') { Pass "02 smoke: version=$ver" }
+    else { Fail "02 smoke: version='$ver' (want 2.0.16)" }
     # fractal_sfs_converge convergence: self-distance ~0
     $d = Sqlq "SELECT fractal_sfs_converge('0.6,0.8,0.0,0.0','0.6,0.8,0.0,0.0');"
     if ($d -eq '0.0' -or (PyAbsLt1e6 $d)) { Pass "02 smoke: fractal_sfs_converge self-distance=$d" }
@@ -1014,8 +1066,8 @@ function Gate-04-TextToSql {
     T2sExpect 'SELECT nope FROM bt_orders' 'SQL does not parse' '04 bad-column'
     T2sExpect 'this is not sql at all ##' 'is not permitted' '04 unparseable'
     T2sExpect 'EXPLAIN SELECT 1' 'statement type "EXPLAIN" is not permitted' '04 EXPLAIN'
-    $n = (& $script:Sqlite3 $script:Db 'SELECT count(*) FROM bt_orders;' 2>&1 |
-        ForEach-Object { "$_" }) -join "`n"
+    $n = Drop-WorkLimitLog ((& $script:Sqlite3 $script:Db 'SELECT count(*) FROM bt_orders;' 2>&1 |
+        ForEach-Object { "$_" }) -join "`n")
     if ($n -eq '0') { Pass '04 never-executes (bt_orders still empty)' }
     else { Fail "04 never-executes: row count=$n" }
     # Empty candidate: the model's response has no fenced ```sql block
@@ -1056,6 +1108,23 @@ function Gate-04-TextToSql {
         Pass '04 model-generated SQL cannot change configuration (auto_execute)'
     }
     else { Fail "04 model-generated SQL reached fractal_config_set: $gen" }
+    # auto_execute (default strict): off refuses a request to run; on lets a statement that is run call the model
+    $load = "SELECT fractal_config_set('reasoning_plugin','$($script:Mock)');"
+    $ae = (Sqlq "SELECT fractal_config_get('auto_execute');" | ForEach-Object { "$_" }) -join "`n"
+    if ($ae.Trim() -eq 'strict') { Pass '04 auto_execute defaults to strict' } else { Fail "04 auto_execute default: '$ae'" }
+    [IO.File]::WriteAllText($script:SqlTxt, "SELECT fractal_reason('q') AS r")
+    $ae = (Sqlq $load "SELECT fractal_config_set('text_to_sql_max_attempts','1');" "SELECT fractal_sql_agent('q', NULL, 1, 1);" | ForEach-Object { "$_" }) -join "`n"
+    if ($ae -match 'validation_failed' -and $ae -match 'calls the model') { Pass '04 auto_execute strict: a statement to be run may not call the model' }
+    else { Fail "04 auto_execute strict: $ae" }
+    $ae = (Sqlq $load "SELECT fractal_sql_agent('q', NULL, 1, 0);" | ForEach-Object { "$_" }) -join "`n"
+    if ($ae -match '"execution_status":"success"') { Pass '04 auto_execute strict: a call that is not run is unaffected' }
+    else { Fail "04 auto_execute strict, not run: $ae" }
+    $ae = (Sqlq $load "SELECT fractal_config_set('auto_execute','on');" "SELECT fractal_sql_agent('q', NULL, 1, 1);" | ForEach-Object { "$_" }) -join "`n"
+    if ($ae -match '"execution_status":"executed"') { Pass '04 auto_execute on: the statement runs and may call the model' }
+    else { Fail "04 auto_execute on: $ae" }
+    $ae = (Sqlq $load "SELECT fractal_config_set('auto_execute','off');" "SELECT fractal_sql_agent('q', NULL, 1, 1);" 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    if ($ae -match 'execution is disabled') { Pass '04 auto_execute off: a request to run is refused' }
+    else { Fail "04 auto_execute off: $ae" }
     # Control: the same path does run a harmless generated SELECT, so the
     # refusal above is the guard and not a broken auto_execute.
     [IO.File]::WriteAllText($script:SqlTxt, 'SELECT count(*) FROM bt_orders')
@@ -1142,8 +1211,8 @@ function Gate-06-CrashRecovery {
     # prior data must be intact.
     $deadline = [DateTime]::UtcNow.AddSeconds(30.0 * $script:TimeoutMult)
     while ($true) {
-        $out = (& $script:Sqlite3 $script:Db 'PRAGMA integrity_check;' 2>&1 |
-            ForEach-Object { "$_" }) -join "`n"
+        $out = Drop-WorkLimitLog ((& $script:Sqlite3 $script:Db 'PRAGMA integrity_check;' 2>&1 |
+            ForEach-Object { "$_" }) -join "`n")
         if (($out -split "`r?`n") -contains 'ok') { break }
         if ([DateTime]::UtcNow -ge $deadline) {
             Fail "06 crash_recovery: DB did not recover (integrity: $out)"
@@ -1152,8 +1221,8 @@ function Gate-06-CrashRecovery {
         Start-Sleep -Seconds 1
     }
     Pass '06 crash_recovery: DB reopened, integrity ok (WAL recovery)'
-    $n = (& $script:Sqlite3 $script:Db "SELECT count(*) FROM bt_crash_canary WHERE id=42 AND note='pre-crash';" 2>&1 |
-        ForEach-Object { "$_" }) -join "`n"
+    $n = Drop-WorkLimitLog ((& $script:Sqlite3 $script:Db "SELECT count(*) FROM bt_crash_canary WHERE id=42 AND note='pre-crash';" 2>&1 |
+        ForEach-Object { "$_" }) -join "`n")
     if ($n -eq '1') { Pass '06 crash_recovery: canary row intact after crash' }
     else { Fail "06 crash_recovery: canary lost (count=$n)" }
 }
@@ -1302,8 +1371,8 @@ function Gate-10-DosAndInjection {
         Pass '10 dos_and_injection: safe tables still introspected alongside the skip'
     }
     else { Fail "10 dos_and_injection: safe table introspection lost: $r" }
-    $n = (& $script:Sqlite3 $script:Db "SELECT count(*) FROM sqlite_master WHERE name='bt_customers';" 2>&1 |
-        ForEach-Object { "$_" }) -join "`n"
+    $n = Drop-WorkLimitLog ((& $script:Sqlite3 $script:Db "SELECT count(*) FROM sqlite_master WHERE name='bt_customers';" 2>&1 |
+        ForEach-Object { "$_" }) -join "`n")
     if ($n -eq '1') { Pass '10 dos_and_injection: bt_customers survived (nothing executed)' }
     else { Fail '10 dos_and_injection: bt_customers missing: injection executed' }
 }
@@ -1457,8 +1526,8 @@ function Gate-13-SiuMode {
     Siu 'UPDATE bt_orders SET total=999' '' 'widened UPDATE'
     Siu 'DELETE FROM bt_orders' 'not permitted' 'DELETE stays rejected'
     Siu 'DROP TABLE bt_orders' 'not permitted' 'DDL stays rejected'
-    $n = (& $script:Sqlite3 $script:Db 'SELECT count(*) FROM bt_orders;' 2>&1 |
-        ForEach-Object { "$_" }) -join "`n"
+    $n = Drop-WorkLimitLog ((& $script:Sqlite3 $script:Db 'SELECT count(*) FROM bt_orders;' 2>&1 |
+        ForEach-Object { "$_" }) -join "`n")
     if ($n -eq '0') { Pass '13 widened classes never executed (bt_orders still empty)' }
     else { Fail "13 widened classes executed (count=$n)" }
 }
@@ -1749,8 +1818,8 @@ function Gate-18-EmbedCrash {
     # possible, which is the structural difference from PG's queue.
     $deadline = [DateTime]::UtcNow.AddSeconds(30.0 * $script:TimeoutMult)
     while ($true) {
-        $out = (& $script:Sqlite3 $script:Db 'PRAGMA integrity_check;' 2>&1 |
-            ForEach-Object { "$_" }) -join "`n"
+        $out = Drop-WorkLimitLog ((& $script:Sqlite3 $script:Db 'PRAGMA integrity_check;' 2>&1 |
+            ForEach-Object { "$_" }) -join "`n")
         if (($out -split "`r?`n") -contains 'ok') { break }
         if ([DateTime]::UtcNow -ge $deadline) {
             Fail "18 embed_crash: DB did not recover (integrity: $out)"
@@ -1759,14 +1828,14 @@ function Gate-18-EmbedCrash {
         Start-Sleep -Seconds 1
     }
     Pass '18 embed_crash: DB reopened, integrity ok'
-    $n = (& $script:Sqlite3 $script:Db 'SELECT count(*) FROM bt_vcrash;' 2>&1 |
-        ForEach-Object { "$_" }) -join "`n"
+    $n = Drop-WorkLimitLog ((& $script:Sqlite3 $script:Db 'SELECT count(*) FROM bt_vcrash;' 2>&1 |
+        ForEach-Object { "$_" }) -join "`n")
     if ($n -eq '2') { Pass '18 embed_crash: source rows intact after the crash' }
     else { Fail "18 embed_crash: source rows damaged (count=$n)" }
-    $n = (& $script:Sqlite3 -cmd ".load $($script:ExtLoad)" $script:Db `
+    $n = Drop-WorkLimitLog ((& $script:Sqlite3 -cmd ".load $($script:ExtLoad)" $script:Db `
             'SELECT count(*) FROM bt_vembed
     WHERE fractal_vector_dims(emb)=3;' 2>&1 |
-        ForEach-Object { "$_" }) -join "`n"
+        ForEach-Object { "$_" }) -join "`n")
     if ($n -eq '3') {
         Pass '18 embed_crash: persisted embeddings from gate 15 preserved'
     }
@@ -1845,8 +1914,8 @@ function Gate-19-SfsBounds {
         Pass '19 sfs_bounds: injection-shaped query rejected as malformed'
     }
     else { Fail '19 sfs_bounds: injection-shaped query accepted' }
-    $n = (& $script:Sqlite3 $script:Db 'SELECT count(*) FROM bt_explore;' 2>&1 |
-        ForEach-Object { "$_" }) -join "`n"
+    $n = Drop-WorkLimitLog ((& $script:Sqlite3 $script:Db 'SELECT count(*) FROM bt_explore;' 2>&1 |
+        ForEach-Object { "$_" }) -join "`n")
     if ($n -eq '60') { Pass '19 sfs_bounds: bt_explore survived (nothing executed)' }
     else { Fail "19 sfs_bounds: bt_explore damaged (count=$n)" }
 }
@@ -4031,10 +4100,19 @@ function Gate-41-DbProbe {
     $bin = Join-Path $outDir 'db_probe.exe'
     $boot = Join-Path $script:BTROOT 'fractalsql_bt_db_probe_cmd.bat'
     $mcpDir = Join-Path $script:Here 'mcp'
+    # /Zi writes the compiler's debug database to vc140.pdb in the working
+    # directory -- the repository root, for this harness -- and a vc140.pdb
+    # left by an older MSVC carries a format the current compiler refuses:
+    # C1051 "program database file ... has an obsolete format, delete it and
+    # recompile". That failure names no file and no fix, and it recurs on
+    # every run until the database is removed by hand. Keep it in this
+    # probe's own output directory instead, and start from a clean one.
+    $probePdb = Join-Path $outDir 'db_probe.pdb'
+    if (Test-Path -LiteralPath $probePdb) { Remove-Item -Force -LiteralPath $probePdb }
     $lines = @(
         '@echo off',
         "call `"$vcvars64`" >nul 2>&1",
-        "cl.exe /nologo /std:c++17 /utf-8 /EHsc /MT /O1 /Zi /DFSQL_MCP_VERSION=`"\`"2.0.15\`"`" ^",
+        "cl.exe /nologo /std:c++17 /utf-8 /EHsc /MT /O1 /Zi /Fd`"$probePdb`" /DFSQL_MCP_VERSION=`"\`"2.0.16\`"`" ^",
         "  /I `"$mcpDir\vendor`" /I `"$mcpDir\src`" /I `"$sqliteDir`" /I `"$opensslDir\include`" ^",
         "  `"$mcpDir\tests\db_probe.cpp`" `"$mcpDir\src\errors.cpp`" `"$mcpDir\src\logging.cpp`" `"$sqliteDir\sqlite3.c`" ^",
         "  /Fo`"$outDir\\`" /Fe`"$bin`" ^",
@@ -4125,6 +4203,7 @@ function Gate-Title { param([string]$G)
         '59' { 'id_emission' }      '60' { 'scripted_replies' }
         '61' { 'ledger_payloads' }  '62' { 'rename' }
         '63' { 'ledger_env' }       '64' { 'analytics' }
+        '65' { 'work_limits_raise' }
         '32' { 'enterprise_signature_real' }
         '35' { 'ed25519' }           '36' { 'extract_population' }
         '37' { 'mcp_smoke' }         '38' { 'mcp_https' }
@@ -4404,6 +4483,62 @@ function Gate-64-Analytics {
     $r = Sqlq "SELECT fractal_periodogram('$s32', 3);"
     if ($script:SqlqRc -eq 0 -and $r.Contains('freqs')) { Pass '64 analytics: the periodogram returns its frequencies' }
     else { Fail "64 analytics: periodogram happy path: $r" }
+}
+
+# build_test.sh gate 65: the host's work limits, and the two ways they can be
+# set. A lowered limit refuses the call before the work starts; a raised
+# limit lets a call the default would refuse through, which is what the
+# engine's own bound decides. The extension is loaded into the application,
+# so a limit is read from that process's environment, once, when the
+# extension loads.
+function Gate-65-WorkLimitsRaise {
+    # A fingerprint of 4096 dimensions at 70000 bits costs 286720000 units,
+    # which is past the 2^28 the default allows.
+    $vec = (1..4096 | ForEach-Object { '0.5' }) -join ','
+    $q = "SELECT length(fractal_state_fingerprint('$vec', 70000, 0.0));"
+    $r = Sqlq $q
+    if ($script:SqlqRc -ne 0 -and $r.Contains('must not exceed 268435456')) {
+        Pass '65 work_limits_raise: the default limit refuses the fingerprint'
+    }
+    else { Fail "65 work_limits_raise: the default limit allowed the fingerprint: $r" }
+    # A raised limit lets it through.
+    $saved = $env:FRACTALSQL_FINGERPRINT_WORK_LIMIT
+    try {
+        $env:FRACTALSQL_FINGERPRINT_WORK_LIMIT = '1073741824'
+        $r = Sqlq $q
+    }
+    finally {
+        if ($null -eq $saved) { Remove-Item Env:\FRACTALSQL_FINGERPRINT_WORK_LIMIT -ErrorAction SilentlyContinue }
+        else { $env:FRACTALSQL_FINGERPRINT_WORK_LIMIT = $saved }
+    }
+    if ($script:SqlqRc -eq 0 -and $r -match '^\d+$') {
+        Pass '65 work_limits_raise: a raised limit allows the fingerprint'
+    }
+    else { Fail "65 work_limits_raise: a raised limit refused the fingerprint: $r" }
+    # A lowered limit refuses the call before the work starts.
+    $saved = $env:FRACTALSQL_SEARCH_WORK_LIMIT
+    try {
+        $env:FRACTALSQL_SEARCH_WORK_LIMIT = '1'
+        $lowered = ExpectErr 'search too large' "SELECT fractal_sfs_converge('0.1,0.2','0.1,0.2');"
+    }
+    finally {
+        if ($null -eq $saved) { Remove-Item Env:\FRACTALSQL_SEARCH_WORK_LIMIT -ErrorAction SilentlyContinue }
+        else { $env:FRACTALSQL_SEARCH_WORK_LIMIT = $saved }
+    }
+    if ($lowered) { Pass '65 work_limits_raise: a lowered work limit refuses the search' }
+    else { Fail '65 work_limits_raise: a lowered work limit did not refuse the search' }
+    # A value the engine refuses leaves the default standing.
+    $saved = $env:FRACTALSQL_SEARCH_WORK_LIMIT
+    try {
+        $env:FRACTALSQL_SEARCH_WORK_LIMIT = 'notanumber'
+        $invalid = ExpectErr 'invalid vector' "SELECT fractal_sfs_converge('','1.0');"
+    }
+    finally {
+        if ($null -eq $saved) { Remove-Item Env:\FRACTALSQL_SEARCH_WORK_LIMIT -ErrorAction SilentlyContinue }
+        else { $env:FRACTALSQL_SEARCH_WORK_LIMIT = $saved }
+    }
+    if ($invalid) { Pass '65 work_limits_raise: a limit the engine refuses leaves the default standing' }
+    else { Fail '65 work_limits_raise: a limit the engine refuses changed the default' }
 }
 
 # build_test.sh gate 46: every vendored reasoning plugin ships with a 64-byte detached signature beside it,
@@ -4726,6 +4861,7 @@ function Invoke-Gate { param([string]$G)
         '59' { Gate-59-IdEmission }      '60' { Gate-60-ScriptedReplies }
         '61' { Gate-61-LedgerPayloads }  '62' { Gate-62-Rename }
         '63' { Gate-63-LedgerEnv }       '64' { Gate-64-Analytics }
+        '65' { Gate-65-WorkLimitsRaise }
     }
 }
 

@@ -60,7 +60,7 @@ Confirm the extension is alive and which edition it is:
 ```bash
 docker compose exec demo sqlite3 fractalsql_demo.sqlite \
   -init demo_init.sql "SELECT fractal_edition(), fractal_version();"
-# expect: Community|2.0.15
+# expect: Community|2.0.16
 ```
 
 Run any demo (re-runnable; each recreates its own fixture tables):

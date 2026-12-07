@@ -14,12 +14,12 @@ namespace fsqlmcp
 
     // _CONFIG_KEYS: the documented, NON-SECRET config surface. BOTH secrets
     // (http_token, enterprise_ledger_key) are deliberately absent.
-    static const std::array<const char*, 17> kConfigKeys{
+    static const std::array<const char*, 18> kConfigKeys{
         "reasoning_plugin", "http_url", "http_model", "http_allow_plaintext",
         "http_embed_url", "http_embed_model", "http_think", "http_think_provider",
         "http_native_url", "http_response_mode", "http_num_ctx", "text_to_sql_max_attempts",
         "text_to_sql_allowed_statements", "text_to_sql_use_review",
-        "enterprise_lib", "enterprise_require_signature", "ledger_retention"
+        "enterprise_lib", "enterprise_require_signature", "ledger_retention", "auto_execute"
     };
 
     static Json contents( const std::string& uri, const std::string& mime, const std::string& text )

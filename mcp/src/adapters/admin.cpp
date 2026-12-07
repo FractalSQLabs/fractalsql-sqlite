@@ -23,13 +23,13 @@ namespace fsqlmcp
     // The documented per-connection config surface (reasoning-setup.md,
     // text-to-sql-setup.md, vectorizer-setup.md, enterprise.md), minus the
     // derived internals fractal_config_get doesn't resolve.
-    static const std::array<const char*, 20> kKnownKeys{
+    static const std::array<const char*, 21> kKnownKeys{
         "reasoning_plugin", "http_url", "http_model", "http_allow_plaintext",
         "http_embed_url", "http_embed_model", "http_think", "http_think_provider",
         "http_native_url", "http_response_mode", "http_num_ctx", "text_to_sql_max_attempts",
         "text_to_sql_allowed_statements", "text_to_sql_use_review",
         "enterprise_lib", "enterprise_ledger_key", "enterprise_require_signature",
-        "ledger_retention", "agent_partial_reasoning_fail", "agent_use_index"
+        "ledger_retention", "agent_partial_reasoning_fail", "agent_use_index", "auto_execute"
     };
 
     static bool isSecretKey( const std::string& k )
@@ -122,7 +122,7 @@ namespace fsqlmcp
             } } );
         t.back().description = "Confirms the FractalSQL install is alive and which edition (Community/Enterprise) "
             "is active: calls fractal_version() and fractal_edition(). The one-line sanity check after "
-            "installing; expect a real edition/version back (e.g. Community|2.0.15), plus a startup warning if "
+            "installing; expect a real edition/version back (e.g. Community|2.0.16), plus a startup warning if "
             "the engine version differs from what this plugin was built against (the version-skew guard warns, "
             "never hard-fails).";
 
@@ -132,7 +132,8 @@ namespace fsqlmcp
                                     "http_embed_model, http_think, http_think_provider, http_native_url, "
                                     "http_response_mode, http_num_ctx, text_to_sql_max_attempts, text_to_sql_allowed_statements, "
                                     "text_to_sql_use_review, enterprise_lib, enterprise_ledger_key, "
-                                    "enterprise_require_signature, ledger_retention, agent_partial_reasoning_fail, agent_use_index)." ),
+                                    "enterprise_require_signature, ledger_retention, agent_partial_reasoning_fail, agent_use_index, "
+                                    "auto_execute (off, on or strict: what a request to run model-written SQL may do))." ),
               Str("value", true, "The value to set (engine-side type coercion applies)."),
               Bool_("allow_secrets", false,
                     "Must be true to set an enterprise-posture key (enterprise_lib, "
@@ -158,7 +159,7 @@ namespace fsqlmcp
                         "http_native_url, http_response_mode, http_num_ctx, text_to_sql_max_attempts, "
                         "text_to_sql_allowed_statements, text_to_sql_use_review, "
                         "enterprise_lib, enterprise_ledger_key, "
-                        "enterprise_require_signature, ledger_retention, agent_partial_reasoning_fail, agent_use_index); "
+                        "enterprise_require_signature, ledger_retention, agent_partial_reasoning_fail, agent_use_index, auto_execute); "
                         "the fractalsql.-prefixed "
                         "spelling is accepted by the engine too" );
                 // The config-writes switch: a key the current mode does not

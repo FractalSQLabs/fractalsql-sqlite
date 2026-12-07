@@ -67,6 +67,15 @@ if not exist "%SQLITE_DIR%\sqlite3.c" (
 
 if not exist "%OUTDIR%" mkdir "%OUTDIR%"
 
+rem The linker reuses an output PDB left by an earlier build when it finds
+rem one, and a PDB written by a different toolchain (an older MSVC, or
+rem clang-cl) carries a format the current linker refuses: LNK1207
+rem "incompatible PDB format ... delete and rebuild" -- a build failure
+rem with nothing wrong in the source, and one that recurs on every run
+rem until the file is removed by hand. The PDB is an output of the link
+rem below, so remove the previous one before building.
+if exist "%OUTDIR%\fractalsql-sqlite-mcp.pdb" del /q "%OUTDIR%\fractalsql-sqlite-mcp.pdb"
+
 rem /MT (static CRT) matches the vcpkg x64-windows-static triplet and yields a
 rem self-contained binary, mirroring the release-posture of the rest of this
 rem repo's Windows artifacts.
@@ -75,7 +84,7 @@ rem otherwise rewrite std::min/std::max into "std::(...)" and fail to compile
 rem with C2589. Two headers reach windows.h here: mcp\src\lock_paths.h and
 rem openssl/ssl.h (-> e_ostime.h -> winsock2.h -> windows.h).
 cl.exe /nologo /std:c++17 /utf-8 /EHsc /MT /O2 /W3 /DNOMINMAX ^
-  /DFSQL_MCP_VERSION="\"2.0.15\"" ^
+  /DFSQL_MCP_VERSION="\"2.0.16\"" ^
   /I "%MCP_DIR%\vendor" /I "%MCP_DIR%\src" /I "%SQLITE_DIR%" ^
   /I "%OPENSSL_DIR%\include" ^
   "%SQLITE_DIR%\sqlite3.c" ^
