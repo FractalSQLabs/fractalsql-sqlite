@@ -24,6 +24,16 @@ SELECT value ->> '$.no' AS no, value ->> '$.text' AS chunk
 
 .print
 .print === 2. A vectorizer that chunks ===
+-- A vectorizer lasts as long as the connection and an index outlives its table,
+-- so remove any left by an earlier run. On a new connection the vectorizer
+-- registry does not exist yet: the drop is written out only when it does.
+.once demo_chunking_teardown.sql
+SELECT 'SELECT fractal_vectorizer_drop(id) AS vectorizer_removed FROM fractal_vectorizers
+     WHERE source_table = ''chunk_demo_docs_chunks'' AND text_col = ''chunk_text'';'
+ WHERE EXISTS (SELECT 1 FROM sqlite_temp_master WHERE name = 'fractal_vectorizers');
+.read demo_chunking_teardown.sql
+SELECT fractal_index_drop(value ->> '$.name') AS index_removed
+  FROM json_each(fractal_index_list()) WHERE value ->> '$.name' = 'chunk_demo_docs_chunks_embedding';
 DROP TABLE IF EXISTS chunk_demo_docs_chunks;
 DROP TABLE IF EXISTS chunk_demo_docs;
 CREATE TABLE chunk_demo_docs (id INTEGER PRIMARY KEY, title TEXT, body TEXT);

@@ -303,6 +303,10 @@
 #                      the chain head to the log it names (an unknown mode publishes nothing)
 #   64  analytics       the analytics tier's surface: the dimension, portfolio and signal functions answer on a small fixture and refuse a
 #                      malformed one
+#   65  work_limits_raise the host's work limits: a lowered limit refuses the call before the work starts, and a raised limit lets
+#                      through a call the default would refuse                              ~5s
+#   66  work_limit_record the work limits in force are recorded in the chain: one entry per limit whose value differs from its
+#                      default, naming the limit, the value, the default and the ceiling     ~5s
 #   43  kits           the twenty-nine newer industry kits (demo/demo-       ~10s
 #                      vertical-{ev-battery-lifecycle,adas-safety-
 #                      validation,v2x-warranty-triage,critical-
@@ -528,7 +532,7 @@ wpath() {
   fi
 }
 
-DEFAULT_GATES=(01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 22 23 24 25 26 27 28 29 30 31 32 34 35 36 37 38 39 40 41 42 43 45 46 47 49 50 51 52 53 54 55 59 60 61 62 63 64)
+DEFAULT_GATES=(01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 22 23 24 25 26 27 28 29 30 31 32 34 35 36 37 38 39 40 41 42 43 45 46 47 49 50 51 52 53 54 55 59 60 61 62 63 64 65 66)
 QUICK_GATES=(01 02)
 FUZZ_GATES=(21 44)
 # The fault gates. A fault gate injects an allocation, file or socket failure and proves the
@@ -802,7 +806,18 @@ resolve_ext() {
 # Each argument is one statement; a script can also be piped on stdin.
 # Config is per-connection, so every gate invocation carries its own
 # fractal_config_set() preamble: the connection's own config surface.
-sqlq() { "$SQLITE3" -batch -bail -cmd ".load $EXTW" "$DBW" "$@" 2>&1; }
+# The extension writes the work limits in force to the process's stderr when it
+# loads: that line is the host's log, not the answer, so it is dropped here.
+# The stream is filtered as it flows (not captured and re-printed), so the
+# lines a gate reads with tail stay exactly as the CLI wrote them, and the
+# exit status of the query is the exit status of the function.
+sqlq() {
+  local rc
+  "$SQLITE3" -batch -bail -cmd ".load $EXTW" "$DBW" "$@" 2>&1 \
+    | grep -v '^fractalsql: work limits in force:'
+  rc=${PIPESTATUS[0]}
+  return $rc
+}
 
 # Expect a clean SQL error containing $1 from a fresh connection;
 # any other outcome (success, crash, different error) fails.
@@ -1265,9 +1280,9 @@ gate_01_build() {
 
 gate_02_smoke() {
   local ver; ver=$(sqlq "SELECT fractal_version();")
-  [[ "$ver" = "2.0.15" ]] \
+  [[ "$ver" = "2.0.16" ]] \
     && pass "02 smoke: version=$ver" \
-    || fail "02 smoke: version='$ver' (want 2.0.15)"
+    || fail "02 smoke: version='$ver' (want 2.0.16)"
   # fractal_sfs_converge convergence: self-distance ~0
   local d; d=$(sqlq "SELECT fractal_sfs_converge('0.6,0.8,0.0,0.0','0.6,0.8,0.0,0.0');")
   if [[ "$d" = "0.0" ]] || python_abs_lt_1e6 "$d"; then
@@ -1490,6 +1505,26 @@ gate_04_text_to_sql() {
   else
     fail "04 model-generated SQL reached fractal_config_set: $gen"
   fi
+  # auto_execute (default strict): off refuses a request to run; on lets a statement that is run call the model
+  local ae
+  ae=$(sqlq "SELECT fractal_config_get('auto_execute');")
+  [[ "$ae" = "strict" ]] && pass "04 auto_execute defaults to strict" || fail "04 auto_execute default: '$ae'"
+  printf '%s' "SELECT fractal_reason('q') AS r" > "$SQLTXT"
+  ae=$(sqlq "SELECT fractal_config_set('reasoning_plugin','$MOCK');" "SELECT fractal_config_set('text_to_sql_max_attempts','1');" \
+            "SELECT fractal_sql_agent('q', NULL, 1, 1);")
+  grep -q 'validation_failed' <<< "$ae" && grep -q 'calls the model' <<< "$ae" \
+    && pass "04 auto_execute strict: a statement to be run may not call the model" || fail "04 auto_execute strict: $ae"
+  ae=$(sqlq "SELECT fractal_config_set('reasoning_plugin','$MOCK');" "SELECT fractal_sql_agent('q', NULL, 1, 0);")
+  grep -q '"execution_status":"success"' <<< "$ae" \
+    && pass "04 auto_execute strict: a call that is not run is unaffected" || fail "04 auto_execute strict, not run: $ae"
+  ae=$(sqlq "SELECT fractal_config_set('reasoning_plugin','$MOCK');" "SELECT fractal_config_set('auto_execute','on');" \
+            "SELECT fractal_sql_agent('q', NULL, 1, 1);")
+  grep -q '"execution_status":"executed"' <<< "$ae" \
+    && pass "04 auto_execute on: the statement runs and may call the model" || fail "04 auto_execute on: $ae"
+  ae=$(sqlq "SELECT fractal_config_set('reasoning_plugin','$MOCK');" "SELECT fractal_config_set('auto_execute','off');" \
+            "SELECT fractal_sql_agent('q', NULL, 1, 1);" 2>&1)
+  grep -q 'execution is disabled' <<< "$ae" \
+    && pass "04 auto_execute off: a request to run is refused" || fail "04 auto_execute off: $ae"
   # Control: the same path does run a harmless generated SELECT, so the
   # refusal above is the guard and not a broken auto_execute.
   printf '%s' "SELECT count(*) FROM bt_orders" > "$SQLTXT"
@@ -8659,15 +8694,15 @@ gate_41_db_probe() {
   rm -f "$mainobj" "$errobj" "$logobj" "$sqliteobj"
   ( cd "$HERE/mcp" && \
     env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES "$cxx" -std=c++17 -O1 -g \
-        ${covflags[@]+"${covflags[@]}"} -DFSQL_MCP_VERSION="\"2.0.15\"" \
+        ${covflags[@]+"${covflags[@]}"} -DFSQL_MCP_VERSION="\"2.0.16\"" \
         -I../deps/sqlite -Ivendor -Isrc ${ossl_cflags[@]+"${ossl_cflags[@]}"} \
         -c tests/db_probe.cpp -o "$mainobj" \
      && env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES "$cxx" -std=c++17 -O1 -g \
-        ${covflags[@]+"${covflags[@]}"} -DFSQL_MCP_VERSION="\"2.0.15\"" \
+        ${covflags[@]+"${covflags[@]}"} -DFSQL_MCP_VERSION="\"2.0.16\"" \
         -I../deps/sqlite -Ivendor -Isrc ${ossl_cflags[@]+"${ossl_cflags[@]}"} \
         -c src/errors.cpp -o "$errobj" \
      && env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES "$cxx" -std=c++17 -O1 -g \
-        ${covflags[@]+"${covflags[@]}"} -DFSQL_MCP_VERSION="\"2.0.15\"" \
+        ${covflags[@]+"${covflags[@]}"} -DFSQL_MCP_VERSION="\"2.0.16\"" \
         -I../deps/sqlite -Ivendor -Isrc ${ossl_cflags[@]+"${ossl_cflags[@]}"} \
         -c src/logging.cpp -o "$logobj" \
      && env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES "$CC" -std=c99 -O1 -g -fPIC \
@@ -9295,6 +9330,81 @@ gate_64_analytics() {
   fi
 }
 
+# 65 work_limits_raise: the host's work limits, and the two ways they can be
+# set. A lowered limit refuses the call before the work starts; a raised
+# limit lets a call the default would refuse through, which is what the
+# engine's own bound decides. The extension is loaded into the application,
+# so a limit is read from that process's environment, once, when the
+# extension loads.
+gate_65_work_limits_raise() {
+  local r rc vec
+  # A fingerprint of 4096 dimensions at 70000 bits costs 286720000 units,
+  # which is past the 2^28 the default allows.
+  vec=$(awk 'BEGIN{out=""; for(i=1;i<=4096;i++){if(i>1) out=out","; out=out "0.5"} print out}')
+  local q="SELECT length(fractal_state_fingerprint('$vec', 70000, 0.0));"
+  # The default limit refuses it.
+  r=$(sqlq "$q"); rc=$?
+  if [[ $rc -ne 0 ]] && grep -F <<< "$r" -q -- "must not exceed 268435456"; then
+    pass "65 work_limits_raise: the default limit refuses the fingerprint"
+  else
+    fail "65 work_limits_raise: the default limit allowed the fingerprint: ${r:0:160}"
+  fi
+  # A raised limit lets it through.
+  r=$(FRACTALSQL_FINGERPRINT_WORK_LIMIT=1073741824 sqlq "$q"); rc=$?
+  if [[ $rc -eq 0 ]] && grep -Eq '^[0-9]+$' <<< "$r"; then
+    pass "65 work_limits_raise: a raised limit allows the fingerprint"
+  else
+    fail "65 work_limits_raise: a raised limit refused the fingerprint: ${r:0:160}"
+  fi
+  # A lowered limit refuses the call before the work starts.
+  if FRACTALSQL_SEARCH_WORK_LIMIT=1 expect_err "search too large" \
+      "SELECT fractal_sfs_converge('0.1,0.2','0.1,0.2');"; then
+    pass "65 work_limits_raise: a lowered work limit refuses the search"
+  else
+    fail "65 work_limits_raise: a lowered work limit did not refuse the search"
+  fi
+  # A value the engine refuses leaves the default standing.
+  if FRACTALSQL_SEARCH_WORK_LIMIT=notanumber expect_err "invalid vector" \
+      "SELECT fractal_sfs_converge('','1.0');"; then
+    pass "65 work_limits_raise: a limit the engine refuses leaves the default standing"
+  else
+    fail "65 work_limits_raise: a limit the engine refuses changed the default"
+  fi
+}
+
+# 66 work_limit_record: the work limits in force are recorded in the chain, so a change of a bound is
+# attributable from the chain alone: one entry per limit whose value differs from its default, naming
+# the limit, the value, the default and the ceiling, written with the chain's first entry.
+gate_66_work_limit_record() {
+  local r
+  if ! have_plugin "$MOCKENT"; then
+    skip "66 work_limit_record (mock_enterprise_core.c did not build)"; return
+  fi
+  # The chain is enterprise-gated: the mock core stands in for the licensed one, and the ledger key
+  # seals the records.
+  r=$(FRACTALSQL_ENTERPRISE_REQUIRE_SIGNATURE=0 FRACTALSQL_FINGERPRINT_WORK_LIMIT=1073741824 sqlq \
+    "SELECT fractal_config_set('enterprise_lib','$MOCKENT');" \
+    "SELECT fractal_config_set('enterprise_ledger_key','gate66-key');" \
+    "SELECT fractal_audit_log('decision','{\"a\":1}');")
+  # The record is in the chain, once. The extension prints the limits in force when it loads, so the
+  # count is the line that carries it, not the whole output.
+  r=$(FRACTALSQL_FINGERPRINT_WORK_LIMIT=1073741824 sqlq \
+    "SELECT count(*) FROM fractalsql_ledger WHERE kind = 2 AND CAST(payload AS TEXT) LIKE '%\"type\":\"work_limit\"%';")
+  if grep -Fxq -- "1" <<< "$r"; then
+    pass "66 work_limit_record: the work limits in force are recorded in the chain"
+  else
+    fail "66 work_limit_record: the chain does not hold exactly one work_limit record: ${r:0:160}"
+  fi
+  # The record names the limit, the value in force, the default and the ceiling.
+  r=$(FRACTALSQL_FINGERPRINT_WORK_LIMIT=1073741824 sqlq \
+    "SELECT CAST(payload AS TEXT) FROM fractalsql_ledger WHERE kind = 2 AND CAST(payload AS TEXT) LIKE '%\"type\":\"work_limit\"%';")
+  if grep -F <<< "$r" -q -- '"limit":"fingerprint_work","value":1073741824,"default":268435456,"ceiling":4294967296'; then
+    pass "66 work_limit_record: the record names the limit, the value, the default and the ceiling"
+  else
+    fail "66 work_limit_record: the record does not name the bounds: ${r:0:200}"
+  fi
+}
+
 # 52 audit_regress: the security regressions reachable from SQL, as asserted behaviour (test/audit_regress.py): the bearer token and
 # the ledger key are write-only through SQL, the state-changing and endpoint-reaching functions refuse to run from a view, generated SQL
 # cannot call fractal_set_actor, the values that size allocations or drive work are bounded, NaN/Inf never reach an integer cast or
@@ -9637,7 +9747,8 @@ run_gate() {
     61) gate_61_ledger_payloads ;;
     62) gate_62_rename ;;
     63) gate_63_ledger_env ;;
-    64) gate_64_analytics ;;
+    64) gate_64_analytics ;;          65) gate_65_work_limits_raise ;;
+    66) gate_66_work_limit_record ;;
   esac
 }
 

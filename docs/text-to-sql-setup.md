@@ -93,6 +93,18 @@ These are per-connection values set with `fractal_config_set(key, value)` (the e
 SELECT fractal_config_set('text_to_sql_use_review', 'on');
 ```
 
+### Running generated SQL
+
+`fractal_sql_agent` and `fractal_agent_data_analyst` run a validated statement only when the caller passes `auto_execute = 1`. The config key `auto_execute` decides what such a request may do (`SELECT fractal_config_set('auto_execute', 'on');`):
+
+| Value | A call that asks for execution |
+| --- | --- |
+| `off` | Refused before the model is called: `execution is disabled`. |
+| `on` | The statement is validated, then run. It may call the model (`fractal_reason`, `fractal_embed`). |
+| `strict` (default) | As `on`, and the statement may not call the model. A statement that names a model function is returned to the model for another attempt (`validation_failed` if every attempt does it); a call reached through a view is refused while the statement runs. |
+
+A call that does not ask for execution behaves the same in all three: the statement is validated, returned and not run. In every value, generated SQL cannot call the functions that change FractalSQL's state. Your own SQL, `fractal_text_to_sql` and the agents' own model calls are not affected.
+
 ### Secure it: Authorization vs. Correctness
 **Crucial**: This pipeline is a *correctness* aid, not an *authorization* mechanism. The allowlist and parse checks catch shape and schema problems, but SQLite has no engine-side role/grant model to replace.
 

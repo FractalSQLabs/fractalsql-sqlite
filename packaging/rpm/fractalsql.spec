@@ -3,7 +3,7 @@
 %global mcpdocdir %{docdir}/mcp
 
 Name:           fractalsql-sqlite
-Version:        2.0.15
+Version:        2.0.16
 Release:        1%{?dist}
 Summary:        Stochastic Fractal Search SQLite loadable extension (Community)
 
@@ -25,7 +25,7 @@ fractalsql-sqlite is a SQLite loadable extension exposing the full
 FractalSQL 2.0 surface:
 
     fractal_edition()          -> 'Community'
-    fractal_version()          -> '2.0.15'
+    fractal_version()          -> '2.0.16'
     fractal_sfs_converge(vector, query) -> REAL (cosine distance to
                                           SFS-refined projection
                                           of the query vector)
@@ -126,13 +126,22 @@ Load inside any SQLite session:
 
     SELECT load_extension('/usr/local/lib/sqlite3/fractalsql');
     SELECT fractal_edition();   -- 'Community'
-    SELECT fractal_version();   -- '2.0.15'
+    SELECT fractal_version();   -- '2.0.16'
 
 See /usr/share/doc/fractalsql-sqlite/load_extension.sql for examples.
 
 EOF
 
 %changelog
+* Mon Dec 07 2026 FractalSQLabs - 2.0.16-1
+- Work limits and bounds: the search, subset, periodogram, fingerprint and geometry bounds are configurable. Each is read from the environment when the extension loads (FRACTALSQL_SEARCH_WORK_LIMIT and its siblings), each has a ceiling above its default, and a call that would exceed one is refused before the work starts.
+- The work limits in force are recorded in the audit chain, one entry per limit whose value differs from its default, so a change of bound is attributable from the chain alone.
+- auto_execute decides what a model-written statement may do: off refuses to run it at all, strict (the default) runs it but refuses the functions that call the model while it runs, and on allows both.
+- The audit chain's entries all carry the actor attribution in one shape, and the ledger records what a chain holds in a form a reader can check without a second tool.
+- MCP server: a cancel that races a call which has already finished no longer interrupts an unrelated request, and the cancel bookkeeping no longer grows for the life of the process. The auto_execute setting is listed in the server's configuration surface.
+- Documentation: a new "What a call may cost" section names every bound, its default and its ceiling, and the generated-SQL guide explains the three auto_execute values.
+- The demos clean up after themselves: the chunking demo drops the vectorizer and the index it created, and the quant-finance demo drops its snapshot tables.
+
 * Tue Nov 24 2026 FractalSQLabs - 2.0.15-1
 - MCP server: 14 new vector tools, all in the existing Analytics tier -- the canonical vector type (fractal_vector, fractal_vector_from_text, fractal_vector_to_json) and the algebra (fractal_vector_add, _sub, _scale, _normalize, _norm, _dims, _cosine_distance, _cosine_similarity, _l2_distance, _l2_squared, _negative_inner_product).
 - The MCP catalog is now 108 tools. Every vector tool is read-only, so an agent can call them without a write gate.

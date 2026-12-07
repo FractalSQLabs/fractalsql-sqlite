@@ -243,7 +243,7 @@ namespace fsqlmcp
             { Str("question",true,"Natural-language question."),
               StrArray("table_names",false,"Tables to scope to (null = auto-discover)."),
               Int("max_retries",false,"Self-correction retries.",2), Str("context",false,"Optional JSON context.","{}"),
-              Bool_("auto_execute",false,"Default false: only generate and validate the SQL (no execution, no analysis). true is an explicit opt-in to run the generated SQL under this connection's role and analyse the real result.",false) },
+              Bool_("auto_execute",false,"Default false: only generate and validate the SQL (no execution, no analysis). true is an explicit opt-in to run the generated SQL under this connection's role and analyse the real result. The operator setting auto_execute can refuse execution ('off') or stop the generated statement from calling the model ('strict', the default).",false) },
             std::nullopt, true, false,
             [&db]( const Json& a, CallCtx& ) {
                 SqlValue tn = a.contains("table_names") && !a.at("table_names").is_null()
@@ -351,7 +351,7 @@ namespace fsqlmcp
         t.push_back( ToolSpec{ "fractal_sql_agent", "Agency", ToolClass::Expensive,
             { Str("question",true,"Natural-language question."), StrArray("table_names",false,"Tables to scope to."),
               Int("max_retries",false,"Self-correction retries.",2),
-              Bool_("auto_execute",false,"NEVER defaults to true: explicit opt-in to run the generated SQL under this connection's role.",false) },
+              Bool_("auto_execute",false,"NEVER defaults to true: explicit opt-in to run the generated SQL under this connection's role. The operator setting auto_execute can refuse execution ('off') or stop the generated statement from calling the model ('strict', the default).",false) },
             std::nullopt, false, false,
             [&db]( const Json& a, CallCtx& ) {
                 SqlValue tn = a.contains("table_names") && !a.at("table_names").is_null()

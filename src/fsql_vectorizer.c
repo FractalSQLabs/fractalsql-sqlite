@@ -358,7 +358,7 @@ static void fsqlv_embed_fn(sqlite3_context *ctx, int argc,
                            sqlite3_value **argv) {
     (void)argc;
     FsqlState *st = (FsqlState *)sqlite3_user_data(ctx);
-    FSQL_REFUSE_IN_GENERATED_SQL(ctx, st, "fractal_embed");
+    FSQL_REFUSE_MODEL_IN_GENERATED_SQL(ctx, st, "fractal_embed");
 
     if (sqlite3_value_type(argv[0]) == SQLITE_NULL) {
         sqlite3_result_error(ctx, "fractal_embed: input must not be NULL",

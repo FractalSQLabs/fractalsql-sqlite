@@ -1642,10 +1642,14 @@ static void periodogram_fn(sqlite3_context *ctx, int argc,
             "float32 BLOB)", -1);
         return;
     }
-    if (n > FSQL_PERIODOGRAM_MAX_SAMPLES) {
+    const unsigned long long periodogram_limit =
+        fsql_limit_in_force(FSQL_LIMIT_PERIODOGRAM_SAMPLES, FSQL_PERIODOGRAM_MAX_SAMPLES);
+    if ((unsigned long long)n > periodogram_limit) {
         free(series);
-        sqlite3_result_error(ctx,
-            "fractalsql: series longer than 1048576 samples", -1);
+        char buf[128];
+        snprintf(buf, sizeof buf,
+                 "fractalsql: series longer than %llu samples", periodogram_limit);
+        sqlite3_result_error(ctx, buf, -1);
         return;
     }
     int max_peaks = opt_int(argc, argv, 1, 8);
@@ -1813,10 +1817,14 @@ static void optimize_subset_fn(sqlite3_context *ctx, int argc,
         sqlite3_result_error(ctx, buf, -1);
         return;
     }
-    if ((unsigned long long)n_items * (unsigned long long)k > FSQL_SUBSET_MAX_WORK) {
+    const unsigned long long subset_limit =
+        fsql_limit_in_force(FSQL_LIMIT_SUBSET_WORK, FSQL_SUBSET_MAX_WORK);
+    if ((unsigned long long)n_items * (unsigned long long)k > subset_limit) {
         free(item_values); free(upper); free(prev);
-        sqlite3_result_error(ctx,
-            "fractalsql: item count x k must not exceed 16777216", -1);
+        char buf[128];
+        snprintf(buf, sizeof buf,
+                 "fractalsql: item count x k must not exceed %llu", subset_limit);
+        sqlite3_result_error(ctx, buf, -1);
         return;
     }
     double turnover_penalty = opt_double(argc, argv, 4, 0.0);
@@ -1881,10 +1889,15 @@ static void state_fingerprint_fn(sqlite3_context *ctx, int argc,
             "fractalsql: n_bits must be between 1 and 33554424", -1);
         return;
     }
-    if (dim > 0 && (size_t)n_bits > (size_t)FSQL_FINGERPRINT_MAX_WORK / (size_t)dim) {
+    const unsigned long long fingerprint_limit =
+        fsql_limit_in_force(FSQL_LIMIT_FINGERPRINT_WORK, FSQL_FINGERPRINT_MAX_WORK);
+    if (dim > 0 && (size_t)n_bits > (size_t)fingerprint_limit / (size_t)dim) {
         free(v);
-        sqlite3_result_error(ctx,
-            "fractalsql: n_bits x vector length must not exceed 268435456", -1);
+        char buf[128];
+        snprintf(buf, sizeof buf,
+                 "fractalsql: n_bits x vector length must not exceed %llu",
+                 fingerprint_limit);
+        sqlite3_result_error(ctx, buf, -1);
         return;
     }
     double seed = opt_double(argc, argv, 2, 0.0);

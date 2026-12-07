@@ -716,6 +716,10 @@ static const char *const t2s_denied_fn_prefixes[] = {
     "load_extension", NULL
 };
 
+static const char *const t2s_model_fns[] = {
+    "fractal_reason", "fractal_embed", "fractal_text_to_sql", "fractal_search_agent", "fractal_rag_agent", NULL
+};
+
 static int t2s_deny_authorizer(void *ud, int action, const char *a1, const char *a2, const char *a3, const char *a4) {
     (void)a1; (void)a3; (void)a4;
     if (action == SQLITE_FUNCTION && a2) {
@@ -724,12 +728,20 @@ static int t2s_deny_authorizer(void *ud, int action, const char *a1, const char 
                 ((FsqlT2sDeny *)ud)->denied = t2s_denied_fn_prefixes[k];
                 return SQLITE_DENY;
             }
+        if (((FsqlT2sDeny *)ud)->deny_model)
+            for (int k = 0; t2s_model_fns[k]; k++)
+                if (sqlite3_stricmp(a2, t2s_model_fns[k]) == 0) {
+                    ((FsqlT2sDeny *)ud)->model = t2s_model_fns[k];
+                    return SQLITE_DENY;
+                }
     }
     return SQLITE_OK;
 }
 
 void fsql_t2s_deny_begin(sqlite3 *db, FsqlT2sDeny *deny) {
     deny->denied = NULL;
+    deny->deny_model = 0;
+    deny->model = NULL;
     sqlite3_set_authorizer(db, t2s_deny_authorizer, deny);
 }
 

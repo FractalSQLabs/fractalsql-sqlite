@@ -350,17 +350,24 @@ namespace fsqlmcp
 
     void JsonRpcServer::cancel( const std::string& requestId )
     {
+        bool inFlight = false;
         std::string clientKey;
         {
             std::lock_guard<std::mutex> lk( inflightMu_ );
             auto it = inflightSessions_.find( requestId );
-            // Only an id that is in flight is remembered: the completion path is the one place an entry is erased, so an id
-            // that never was (or already finished) would stay in the set for the life of the process.
-            if( it == inflightSessions_.end() ) return;
-            clientKey = it->second;
-            cancelledIds_.insert( requestId );
+            inFlight = it != inflightSessions_.end();
+            if( inFlight ) clientKey = it->second;
+            // An id in flight is always remembered; one that is not (a cancel racing a finished call, or never issued) only
+            // while the set is small: the completion path is the one place an entry is erased, so an unbounded set would
+            // grow for the life of the process.
+            if( inFlight || cancelledIds_.size() < 1024 ) cancelledIds_.insert( requestId );
         }
-        if( interruptHook && !clientKey.empty() )
+        // Race-safe by construction: a cancel racing an already-finished call
+        // still records the id (the post-handler check in handleToolsCall
+        // discards the late result either way), only a request actually
+        // in flight gets the DB-side interrupt (sqlite3_interrupt against this
+        // session's own connection).
+        if( inFlight && interruptHook && !clientKey.empty() )
             interruptHook( clientKey );   // adapter-layer interrupt (engine-specific)
         // The id is the client's text: capped, so a long one cannot flood the log line.
         logging::event( "cancel_propagated", Json{ { "request", requestId.substr( 0, 64 ) } } );

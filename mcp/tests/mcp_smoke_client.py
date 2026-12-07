@@ -1395,6 +1395,30 @@ def run_config_writes_phase() -> None:
     _, res, err, _ = call_set("http_url", "http://127.0.0.1:1/v1", "all", 16)
     check("config writes: all allows writing the endpoint URL", not err)
 
+    # auto_execute is the operator's switch. The default mode may not write it,
+    # and with it off the engine refuses a request to run generated SQL even
+    # though this server lets the model ask.
+    _, _, err, body = call_set("auto_execute", "on", None, 17)
+    check("config writes: the default (safe) refuses writing auto_execute",
+          err and "config write refused" in body)
+    for rid, agent in ((19, "fractal_sql_agent"), (20, "fractal_agent_data_analyst")):
+        lines = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INIT_PARAMS},
+            {"jsonrpc": "2.0", "id": 18, "method": "tools/call",
+             "params": {"name": "fractal_config_set",
+                        "arguments": {"key": "auto_execute", "value": "off"}}},
+            {"jsonrpc": "2.0", "id": rid, "method": "tools/call",
+             "params": {"name": agent,
+                        "arguments": {"question": "how many rows", "auto_execute": True}}},
+        ]
+        resps, _ = quick_stdio(lines, {"FSQL_MCP_CONFIG_WRITES": "all",
+                                       "FSQL_MCP_ALLOW_AUTO_EXECUTE": "true"})
+        r = next((x for x in resps if x and x.get("id") == rid), None)
+        result = (r or {}).get("result") or {}
+        check("auto_execute off: %s refuses to run generated SQL" % agent,
+              result.get("isError") is True
+              and "execution is disabled" in json.dumps(result.get("content") or ""))
+
 
 def run_http_and_cli_phase() -> None:
     """Third phase: the HTTP transport (a second server process with the
@@ -1468,7 +1492,7 @@ def run_http_and_cli_phase() -> None:
                               input="")
     r = cli_run(["--version"])
     check("CLI: --version prints the release banner",
-          r.returncode == 0 and "2.0.15" in r.stdout)
+          r.returncode == 0 and "2.0.16" in r.stdout)
     r = cli_run(["--help"])
     check("CLI: --help prints the flag table",
           r.returncode == 0 and "--tool" in r.stdout)

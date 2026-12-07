@@ -206,6 +206,7 @@ CREATE TABLE vqf_allocation_snapshots (
 -- (snapshot_id, asset_id) order, so the per-snapshot group_concat below
 -- emits weights in asset order. Every row's random() call is
 -- independently evaluated.
+DROP TABLE IF EXISTS vqf_snapshot_raw;
 CREATE TEMP TABLE vqf_snapshot_raw AS
 WITH RECURSIVE gs(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM gs WHERE n < 250)
 SELECT (n - 1) / 25 + 1 AS snapshot_id,
@@ -215,6 +216,7 @@ SELECT (n - 1) / 25 + 1 AS snapshot_id,
             ELSE 0 END AS raw_val
 FROM gs;
 
+DROP TABLE IF EXISTS vqf_snapshot_sums;
 CREATE TEMP TABLE vqf_snapshot_sums AS
 SELECT snapshot_id, max(sum(raw_val), 1e-9) AS total
 FROM vqf_snapshot_raw

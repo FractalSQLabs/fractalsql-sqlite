@@ -49,6 +49,11 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>
+#endif
 
 #include "fsql_sqlite_internal.h"
 #include "fsql_precision.h"
@@ -145,6 +150,7 @@ void fsql_state_destroy(void *p) {
     free(st->cfg.http_native_url);
     free(st->cfg.t2s_allowed_statements);
     free(st->cfg.ledger_retention);
+    free(st->cfg.auto_execute);
     free(st->cfg.enterprise_lib);
     free(st->cfg.enterprise_ledger_key);
     free(st->cfg.response_mode);
@@ -574,6 +580,95 @@ static void math_cos_fn(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     }
     sqlite3_result_double(ctx, cos(sqlite3_value_double(argv[0])));
 }
+
+/* The work limits the engine holds, in the order this port reports them: the
+   name each is recorded under in the audit chain and the wording the operator
+   log line uses. The numbers themselves come from the engine. */
+static const FsqlWorkLimit kWorkLimits[FSQL_WORK_LIMIT_COUNT] = {
+    { .name = "search_work",         .label = "search work",         .which = FSQL_LIMIT_SEARCH_WORK },
+    { .name = "subset_work",         .label = "subset work",         .which = FSQL_LIMIT_SUBSET_WORK },
+    { .name = "periodogram_samples", .label = "periodogram samples", .which = FSQL_LIMIT_PERIODOGRAM_SAMPLES },
+    { .name = "fingerprint_work",    .label = "fingerprint work",    .which = FSQL_LIMIT_FINGERPRINT_WORK },
+    { .name = "geometry_work",       .label = "geometry work",       .which = FSQL_LIMIT_GEOMETRY_WORK },
+};
+
+int fsql_work_limits_in_force(FsqlWorkLimit *out, size_t count) {
+    size_t i, n = 0;
+    for (i = 0; i < FSQL_WORK_LIMIT_COUNT && n < count; i++) {
+        FsqlWorkLimit *w = &out[n];
+        *w = kWorkLimits[i];
+        if (fsql_limit_get(w->which, &w->value, &w->deflt, &w->ceiling) != FSQL_OK) {
+            w->value = 0;
+            w->deflt = 0;
+            w->ceiling = 0;
+            continue;
+        }
+        n++;
+    }
+    return (int)n;
+}
+
+/* The work limits, if the host sets them. The engine holds them process-wide and reads them
+   without a lock, so they are set once, when this library is loaded, and every client of the
+   process shares the result. A value the engine refuses (not a number, or past the ceiling)
+   leaves the default in place; 0 restores the default. */
+#if defined(_WIN32)
+/* MSVC's init_seg pragma is ignored by the C compiler (warning C4157), so the
+   Windows build runs this from DllMain below -- the same once-per-load point
+   the ELF constructor gives on the other platforms. */
+static void fsql_apply_work_limits(void)
+#else
+__attribute__((constructor)) static void fsql_apply_work_limits(void)
+#endif
+{
+    static const struct { const char *env; fsql_limit_t which; } limits[] = {
+        { "FRACTALSQL_SEARCH_WORK_LIMIT", FSQL_LIMIT_SEARCH_WORK },
+        { "FRACTALSQL_SUBSET_WORK_LIMIT", FSQL_LIMIT_SUBSET_WORK },
+        { "FRACTALSQL_PERIODOGRAM_SAMPLES_LIMIT", FSQL_LIMIT_PERIODOGRAM_SAMPLES },
+        { "FRACTALSQL_FINGERPRINT_WORK_LIMIT", FSQL_LIMIT_FINGERPRINT_WORK },
+        { "FRACTALSQL_GEOMETRY_WORK_LIMIT", FSQL_LIMIT_GEOMETRY_WORK },
+    };
+    size_t i;
+    for (i = 0; i < sizeof limits / sizeof limits[0]; i++) {
+        const char *v = getenv(limits[i].env);
+        char *end = NULL;
+        unsigned long long n;
+        if (v == NULL || *v == '\0') continue;
+        n = strtoull(v, &end, 10);
+        if (end == v || *end != '\0' || fsql_limit_set(limits[i].which, (uint64_t)n) != FSQL_OK) {
+            fprintf(stderr, "fractalsql: %s is not a value the engine accepts; the default limit stands\n",
+                    limits[i].env);
+        }
+    }
+
+    /* What is in force, so the host's log records it: the extension runs inside the
+       database process, which keeps no ledger of its own. */
+    {
+        FsqlWorkLimit in_force[FSQL_WORK_LIMIT_COUNT];
+        int n = fsql_work_limits_in_force(in_force, FSQL_WORK_LIMIT_COUNT);
+        int k;
+        fprintf(stderr, "fractalsql: work limits in force:");
+        for (k = 0; k < n; k++) {
+            fprintf(stderr, "%s %s %llu", k ? "," : "", in_force[k].label,
+                    (unsigned long long)in_force[k].value);
+        }
+        fprintf(stderr, "\n");
+    }
+}
+
+#ifdef _WIN32
+/* The load-time hook the Windows build uses in place of the ELF constructor.
+   The work limits are process-wide and read without a lock, so they are set
+   once, here, when the library is loaded. */
+BOOL WINAPI DllMain(HMODULE hModule, DWORD fdwReason, LPVOID lpReserved) {
+    (void)hModule;
+    (void)lpReserved;
+    if (fdwReason == DLL_PROCESS_ATTACH) {
+        fsql_apply_work_limits();
+    }
+    return TRUE;
+}
+#endif
 
 /* -------------------------------------------------------------------
  * Extension entry point. Symbol name matches `fractalsql` so SQLite's

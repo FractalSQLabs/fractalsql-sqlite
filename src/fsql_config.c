@@ -25,6 +25,7 @@
  *   ledger_retention                     enum fade|exact (dflt fade; enterprise ledger)
  *   text_to_sql_allowed_statements       enum
  *   text_to_sql_use_review               bool
+ *   auto_execute                         off|on|strict (dflt strict; what a request to run model-written SQL may do)
  *   enterprise_lib                       path*
  *   enterprise_ledger_key                str*
  *   enterprise_require_signature         bool
@@ -102,6 +103,7 @@ static const CfgDef CFG_TABLE[] = {
       "select", "select|select_insert_update" },
     { "text_to_sql_use_review",  CFG_BOOL, NULL, NULL, 0, 0, "0",  NULL },
     { "ledger_retention",        CFG_ENUM, NULL, NULL, 0, 0, "fade", "fade|exact" },
+    { "auto_execute",            CFG_ENUM, NULL, NULL, 0, 0, "strict", "off|on|strict" },
     { "enterprise_lib",          CFG_PATH, NULL, NULL, 0, 0, NULL, NULL },
     { "enterprise_ledger_key",   CFG_STR,  NULL, NULL, 0, 0, NULL, NULL },
     { "enterprise_require_signature", CFG_BOOL, NULL, NULL, 0, 0, "0", NULL },
@@ -146,6 +148,7 @@ static char **cfg_str_slot(FsqlState *st, const CfgDef *d) {
     if (strcmp(d->key, "text_to_sql_allowed_statements") == 0)
         return &st->cfg.t2s_allowed_statements;
     if (strcmp(d->key, "ledger_retention") == 0)        return &st->cfg.ledger_retention;
+    if (strcmp(d->key, "auto_execute") == 0)            return &st->cfg.auto_execute;
     if (strcmp(d->key, "enterprise_lib") == 0)          return &st->cfg.enterprise_lib;
     if (strcmp(d->key, "enterprise_ledger_key") == 0)   return &st->cfg.enterprise_ledger_key;
     return NULL;
@@ -171,6 +174,7 @@ static const char *cfg_str_value(const FsqlState *st, const CfgDef *d) {
     if (strcmp(d->key, "text_to_sql_allowed_statements") == 0)
         return st->cfg.t2s_allowed_statements;
     if (strcmp(d->key, "ledger_retention") == 0)        return st->cfg.ledger_retention;
+    if (strcmp(d->key, "auto_execute") == 0)            return st->cfg.auto_execute;
     if (strcmp(d->key, "enterprise_lib") == 0)          return st->cfg.enterprise_lib;
     if (strcmp(d->key, "enterprise_ledger_key") == 0)   return st->cfg.enterprise_ledger_key;
     return NULL;
