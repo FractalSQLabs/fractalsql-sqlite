@@ -63,7 +63,11 @@ namespace fsqlmcp
         // notifications/cancelled side effect: flags the id AND interrupts the
         // session's engine statement (sqlite3_interrupt here; pg_cancel_backend /
         // KILL QUERY in the other engines' db layers).
-        void cancel( const std::string& requestId );
+        //
+        // The client key is part of the lookup: request ids are the client's
+        // own, so two clients may well use the same one, and a cancel must
+        // reach only the call the cancelling client made.
+        void cancel( const std::string& clientKey, const std::string& requestId );
         void beginShutdown();
         bool isShuttingDown() const { return shuttingDown_; }
         std::size_t activeRequestCount() { return active_.load(); }
@@ -94,8 +98,10 @@ namespace fsqlmcp
         std::unordered_map<std::string, const ToolSpec*> byName_;
         ConcurrencyManager conc_;
         std::mutex inflightMu_;
-        std::unordered_map<std::string, std::string> inflightSessions_; // request id -> client key
-        std::unordered_set<std::string> cancelledIds_;
+        // Keyed by the flight key (client key + request id): the request id
+        // alone is the client's own, so two clients may well use the same one.
+        std::unordered_map<std::string, std::string> inflightSessions_; // flight key -> client key
+        std::unordered_set<std::string> cancelledIds_;                  // flight keys
         // Written by the main thread (beginShutdown(), once, at shutdown)
         // and read by every per-connection thread's own isShuttingDown()
         // check on each request -- a plain bool here is a genuine data

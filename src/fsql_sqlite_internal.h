@@ -145,7 +145,7 @@ int fsql_work_limits_in_force(FsqlWorkLimit *out, size_t count);
 
 /* Extension version. Single source of truth for fractal_version()
  * and the smoke gate; bumped in lockstep with packaging scripts. */
-#define FSQL_SQLITE_VERSION_STR   "2.0.16"
+#define FSQL_SQLITE_VERSION_STR   "2.0.17"
 #define FSQL_SQLITE_EDITION_STR   "Community"
 
 /* SFS tuning: same values the pre-2.x path used. */

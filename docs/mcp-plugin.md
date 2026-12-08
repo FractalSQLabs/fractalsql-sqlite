@@ -466,7 +466,10 @@ plus a smaller per-client cap (2 by default) on shared HTTP
 deployments. A request beyond a cap queues or gets a clear "server
 busy" error, never silently dropped. Cancellation (`$/cancel`) aborts
 the in-flight statement and discards the cancelled call's eventual
-result, never delivered after the fact. Graceful shutdown on SIGTERM/
+result, never delivered after the fact. A cancel reaches only the call
+the cancelling client made: the in-flight calls are keyed by the client
+and the request id together, so two clients using the same request id do
+not interfere with each other. Graceful shutdown on SIGTERM/
 SIGINT stops new requests immediately, drains in flight (5s default),
 then closes the connection.
 

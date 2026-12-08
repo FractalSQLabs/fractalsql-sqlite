@@ -3,7 +3,7 @@
 %global mcpdocdir %{docdir}/mcp
 
 Name:           fractalsql-sqlite
-Version:        2.0.16
+Version:        2.0.17
 Release:        1%{?dist}
 Summary:        Stochastic Fractal Search SQLite loadable extension (Community)
 
@@ -25,7 +25,7 @@ fractalsql-sqlite is a SQLite loadable extension exposing the full
 FractalSQL 2.0 surface:
 
     fractal_edition()          -> 'Community'
-    fractal_version()          -> '2.0.16'
+    fractal_version()          -> '2.0.17'
     fractal_sfs_converge(vector, query) -> REAL (cosine distance to
                                           SFS-refined projection
                                           of the query vector)
@@ -126,13 +126,17 @@ Load inside any SQLite session:
 
     SELECT load_extension('/usr/local/lib/sqlite3/fractalsql');
     SELECT fractal_edition();   -- 'Community'
-    SELECT fractal_version();   -- '2.0.16'
+    SELECT fractal_version();   -- '2.0.17'
 
 See /usr/share/doc/fractalsql-sqlite/load_extension.sql for examples.
 
 EOF
 
 %changelog
+* Mon Dec 07 2026 FractalSQLabs - 2.0.17-1
+- MCP server: a cancel now reaches only the call the cancelling client made, so two clients using the same request id no longer cancel each other's calls.
+- The MCP server's configuration surface and its tool catalog are unchanged in this release.
+
 * Mon Dec 07 2026 FractalSQLabs - 2.0.16-1
 - Work limits and bounds: the search, subset, periodogram, fingerprint and geometry bounds are configurable. Each is read from the environment when the extension loads (FRACTALSQL_SEARCH_WORK_LIMIT and its siblings), each has a ceiling above its default, and a call that would exceed one is refused before the work starts.
 - The work limits in force are recorded in the audit chain, one entry per limit whose value differs from its default, so a change of bound is attributable from the chain alone.
