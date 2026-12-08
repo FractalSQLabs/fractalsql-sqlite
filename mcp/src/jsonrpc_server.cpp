@@ -25,6 +25,16 @@ namespace fsqlmcp
         return name == "fractal_sql_agent" || name == "fractal_agent_data_analyst";
     }
 
+    // The in-flight and cancelled registries are keyed by the flight key: the
+    // client key and the request id together. The request id is the client's
+    // own text and may hold any character, so the client key's length is
+    // written first: the two parts are then recovered exactly, and no two
+    // (client, request) pairs can name the same key.
+    static std::string flightKey( const std::string& clientKey, const std::string& requestId )
+    {
+        return std::to_string( clientKey.size() ) + ":" + clientKey + requestId;
+    }
+
     JsonRpcServer::JsonRpcServer( ServerConfig cfg, std::vector<ToolSpec> tools, ConcurrencyConfig concCfg )
         : cfg_( std::move( cfg ) ), tools_( std::move( tools ) ), conc_( concCfg )
     {
@@ -85,7 +95,7 @@ namespace fsqlmcp
         {
             if( req.contains( "params" ) && req[ "params" ].is_object() &&
                 req[ "params" ].contains( "requestId" ) )
-                cancel( req[ "params" ][ "requestId" ].dump() );
+                cancel( clientKey, req[ "params" ][ "requestId" ].dump() );
             return std::nullopt;             // never reply to a notification
         }
         if( isNotification )
@@ -276,7 +286,12 @@ namespace fsqlmcp
 
         // Register as in-flight BEFORE the concurrency acquire, so a $/cancel
         // landing either side of it still finds the session to interrupt (1.1).
-        { std::lock_guard<std::mutex> lk( inflightMu_ ); inflightSessions_[ requestId ] = clientKey; }
+        // The registry is keyed by the flight key -- the client key and the
+        // request id together -- because request ids are the client's own and
+        // two clients may well use the same one: a cancel must reach only the
+        // call the cancelling client made.
+        const std::string flight = flightKey( clientKey, requestId );
+        { std::lock_guard<std::mutex> lk( inflightMu_ ); inflightSessions_[ flight ] = clientKey; }
         ++active_;
         struct ActiveGuard { std::atomic<std::size_t>& a; ~ActiveGuard() { --a; } } activeGuard{ active_ };
 
@@ -285,7 +300,7 @@ namespace fsqlmcp
         {
             JsonRpcServer& s; const std::string& id;
             ~SessionGuard() { std::lock_guard<std::mutex> lk( s.inflightMu_ ); s.inflightSessions_.erase( id ); }
-        } sessionGuard{ *this, requestId };
+        } sessionGuard{ *this, flight };
 
         {
             ConcurrencyManager::Token token = conc_.acquire( spec.toolClass, clientKey );
@@ -295,7 +310,7 @@ namespace fsqlmcp
             // says so on every call, so a client that silently falls back
             // from the modern era to the legacy one is visible.
             ctx.era = ( opts.era == ProtocolEra::Modern ) ? "modern" : "legacy";
-            { std::lock_guard<std::mutex> lk( inflightMu_ ); ctx.cancelled = cancelledIds_.count( requestId ) != 0; }
+            { std::lock_guard<std::mutex> lk( inflightMu_ ); ctx.cancelled = cancelledIds_.count( flight ) != 0; }
 
             Json result;
             bool isError = false;
@@ -318,9 +333,9 @@ namespace fsqlmcp
 
             bool cancelledAfter = false;
             { std::lock_guard<std::mutex> lk( inflightMu_ );
-              cancelledAfter = cancelledIds_.count( requestId ) != 0;
-              inflightSessions_.erase( requestId );
-              cancelledIds_.erase( requestId ); }
+              cancelledAfter = cancelledIds_.count( flight ) != 0;
+              inflightSessions_.erase( flight );
+              cancelledIds_.erase( flight ); }
             if( cancelledAfter )
                 throw ToolError( ErrorClass::Cancelled, "call was cancelled; result discarded" );   // 1.1: never deliver a late result
 
@@ -348,27 +363,31 @@ namespace fsqlmcp
         return Prompts::get( params.value( "name", "" ), params.value( "arguments", Json::object() ) );
     }
 
-    void JsonRpcServer::cancel( const std::string& requestId )
+    void JsonRpcServer::cancel( const std::string& clientKey, const std::string& requestId )
     {
         bool inFlight = false;
-        std::string clientKey;
+        std::string interruptedKey;
         {
             std::lock_guard<std::mutex> lk( inflightMu_ );
-            auto it = inflightSessions_.find( requestId );
+            // The flight key, not the request id alone: a cancel reaches only
+            // the call this client made, never another client's call that
+            // happens to be using the same request id.
+            const std::string flight = flightKey( clientKey, requestId );
+            auto it = inflightSessions_.find( flight );
             inFlight = it != inflightSessions_.end();
-            if( inFlight ) clientKey = it->second;
+            if( inFlight ) interruptedKey = it->second;
             // An id in flight is always remembered; one that is not (a cancel racing a finished call, or never issued) only
             // while the set is small: the completion path is the one place an entry is erased, so an unbounded set would
             // grow for the life of the process.
-            if( inFlight || cancelledIds_.size() < 1024 ) cancelledIds_.insert( requestId );
+            if( inFlight || cancelledIds_.size() < 1024 ) cancelledIds_.insert( flight );
         }
         // Race-safe by construction: a cancel racing an already-finished call
         // still records the id (the post-handler check in handleToolsCall
         // discards the late result either way), only a request actually
         // in flight gets the DB-side interrupt (sqlite3_interrupt against this
         // session's own connection).
-        if( inFlight && interruptHook && !clientKey.empty() )
-            interruptHook( clientKey );   // adapter-layer interrupt (engine-specific)
+        if( inFlight && interruptHook && !interruptedKey.empty() )
+            interruptHook( interruptedKey );   // adapter-layer interrupt (engine-specific)
         // The id is the client's text: capped, so a long one cannot flood the log line.
         logging::event( "cancel_propagated", Json{ { "request", requestId.substr( 0, 64 ) } } );
     }
