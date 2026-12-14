@@ -3,7 +3,7 @@
 %global mcpdocdir %{docdir}/mcp
 
 Name:           fractalsql-sqlite
-Version:        2.0.17
+Version:        2.0.18
 Release:        1%{?dist}
 Summary:        Stochastic Fractal Search SQLite loadable extension (Community)
 
@@ -25,7 +25,7 @@ fractalsql-sqlite is a SQLite loadable extension exposing the full
 FractalSQL 2.0 surface:
 
     fractal_edition()          -> 'Community'
-    fractal_version()          -> '2.0.17'
+    fractal_version()          -> '2.0.18'
     fractal_sfs_converge(vector, query) -> REAL (cosine distance to
                                           SFS-refined projection
                                           of the query vector)
@@ -126,13 +126,18 @@ Load inside any SQLite session:
 
     SELECT load_extension('/usr/local/lib/sqlite3/fractalsql');
     SELECT fractal_edition();   -- 'Community'
-    SELECT fractal_version();   -- '2.0.17'
+    SELECT fractal_version();   -- '2.0.18'
 
 See /usr/share/doc/fractalsql-sqlite/load_extension.sql for examples.
 
 EOF
 
 %changelog
+* Mon Dec 14 2026 FractalSQLabs - 2.0.18-1
+- MCP server: the stdio transport ignores SIGPIPE, so a client that hangs up before reading a reply no longer kills the server with a signal.
+- Docker demo image: installing the build dependencies now retries when a package mirror is briefly inconsistent.
+- The MCP server's configuration surface and its tool catalog are unchanged in this release.
+
 * Mon Dec 07 2026 FractalSQLabs - 2.0.17-1
 - MCP server: a cancel now reaches only the call the cancelling client made, so two clients using the same request id no longer cancel each other's calls.
 - The MCP server's configuration surface and its tool catalog are unchanged in this release.

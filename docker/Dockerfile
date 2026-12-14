@@ -291,10 +291,22 @@ ARG OUTPUT_SUFFIX
 # schema-lock SHA-256 (10.5) and the optional HTTP transport (10.3) —
 # and drags in the runtime openssl-libs half with it. The engine .so
 # itself never links OpenSSL.
-RUN dnf install -y --setopt=install_weak_deps=False --allowerasing \
-        gcc gcc-c++ make curl sqlite python3 python3-pip libcurl \
-        openssl-devel \
- && dnf clean all
+# A mirror can be briefly inconsistent: openssl-devel reaches AppStream before the
+# openssl-libs it names reaches the BaseOS mirror, and dnf then has no candidate at
+# all ("nothing provides openssl-libs(x86-64) = 1:3.5.10-1.el9_9"). --nobest takes
+# the newest pair the mirror can satisfy, and the retry waits for the mirror to catch
+# up when it has no consistent pair yet.
+RUN for attempt in 1 2 3 4 5; do \
+        dnf install -y --setopt=install_weak_deps=False --allowerasing --nobest \
+            gcc gcc-c++ make curl sqlite python3 python3-pip libcurl \
+            openssl-devel \
+        && break ; \
+        echo "dnf install failed (attempt ${attempt}): refreshing the metadata and retrying" ; \
+        dnf clean all ; sleep 20 ; \
+    done ; \
+    rpm -q openssl-devel >/dev/null \
+    || { echo "ERROR: openssl-devel could not be installed from the mirror" >&2 ; exit 1 ; } ; \
+    dnf clean all
 # Rocky 9's `sqlite` package is 3.34.1 — too old for two things the demo
 # corpus uses, and neither is fixable from an extension:
 #   * the built-in math functions the fixtures call directly

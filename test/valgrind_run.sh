@@ -48,6 +48,10 @@ cc_clean() { env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES "$@"; }
 # flags; only the symbol table is kept) so that a finding's stack names functions. FSQL_EXT overrides both.
 build_ext() {   # sets EXT
   if [ -n "${FSQL_EXT:-}" ]; then EXT="$FSQL_EXT"; EXT="$(cd "$(dirname "$EXT")" && pwd)/$(basename "$EXT")"; return 0; fi
+  # A module left behind by a sanitizer run is instrumented, and the server that loads it
+  # is not: it refuses it and the run fails before it starts. The objects go with it, so
+  # the module built here is plain whatever an earlier run left in the tree.
+  rm -f "$ROOT/fractalsql.so" "$ROOT"/src/*.o
   nice make >"$W/make.log" 2>&1 || { echo "  FAIL the extension did not build (see $W/make.log)"; PROFILE_KEEP=1; exit 1; }
   EXT="$ROOT/fractalsql.so"
   mkdir -p "$W/sym"
