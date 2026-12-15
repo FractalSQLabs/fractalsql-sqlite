@@ -202,23 +202,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # ------------------------------------------------------------------
-  # macOS: fractalsql.dylib for Apple Silicon (arm64, on macos-15) and Intel (x86_64, on macos-15-intel), each
-  # built natively on its own runner. macos-15-intel is GitHub's last Intel image, available until August 2027
-  # (actions/runner-images#13045); when it goes, so does the Intel macOS package. Packaged by
-  # scripts/package-darwin.sh into the easy_install-compatible tarball
-  # (fractalsql-sqlite-<version>-darwin-<arch>.tar.gz).
-  #
-  # Pure C, statically linked against the vendored darwin core archive
-  # (include/darwin-<arch>/libfractalsql-community-sovereign-c.a) —
-  # same zero-runtime-dep posture as the Linux .so and Windows DLL.
-  #
-  # SQLite extensions on macOS are loaded via `.load <abs-path>` —
-  # no plugin_dir to worry about. The dylib just needs to exist and
-  # not be quarantined.
-  #
-  # Unsigned release: users run `xattr -d com.apple.quarantine` once
-  # after extraction. Code signing + notarization deferred.
-  # ------------------------------------------------------------------
+  # macOS: fractalsql.dylib for Apple Silicon (arm64) and Intel (x86_64), both built on macos-15. The Intel leg
+  # cross-compiles and runs its checks under Rosetta. The MCP server links openssl@3 dynamically on both.
   build-macos:
     name: macos ${{ matrix.fsql_arch }}
     permissions:
@@ -227,7 +212,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
+          - runner: macos-15
             fsql_arch: x86_64
           - runner: macos-15
             fsql_arch: arm64
@@ -239,6 +224,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
       - name: Install SQLite headers + OpenSSL (for the MCP server)
+        if: matrix.fsql_arch == 'arm64'
         run: |
           set -euo pipefail
           # Homebrew's sqlite provides sqlite3ext.h (newer than the
@@ -264,6 +250,18 @@ jobs:
           unzip -q deps/sqlite.zip -d deps
           mv "deps/sqlite-amalgamation-${SQLITE_VERSION}" deps/sqlite
 
+      - name: x86_64 OpenSSL, SQLite headers and sqlite3 shell (Intel)
+        if: matrix.fsql_arch == 'x86_64'
+        run: |
+          set -euo pipefail
+          bash scripts/ci/build_openssl_x86_64.sh
+          mkdir -p deps/sqlite-prefix/include deps/sqlite-prefix/bin
+          cp deps/sqlite/sqlite3.h deps/sqlite/sqlite3ext.h deps/sqlite-prefix/include/
+          clang -arch x86_64 -O1 -DSQLITE_ENABLE_MATH_FUNCTIONS deps/sqlite/shell.c deps/sqlite/sqlite3.c \
+              -o deps/sqlite-prefix/bin/sqlite3 -lm
+          echo "OPENSSL_PREFIX=/usr/local/opt/openssl@3" >> "$GITHUB_ENV"
+          echo "SQLITE_PREFIX=${PWD}/deps/sqlite-prefix" >> "$GITHUB_ENV"
+
       - name: Build + package dylib
         run: |
           set -euo pipefail
@@ -272,14 +270,13 @@ jobs:
           # on v* tags; strip the v). Branch builds fall back to the
           # header-derived version inside package-darwin.sh.
           export FSQL_PKG_VERSION="${GITHUB_REF_NAME#v}"
-          # Each leg builds natively on its own runner, against that runner's own Homebrew (openssl@3 and sqlite), so the
-          # MCP server links OpenSSL dynamically on both architectures. The script still passes -arch itself, which is
-          # harmless natively and keeps the output architecture explicit.
+          # arm64 builds against Homebrew. x86_64 is a cross build against OPENSSL_PREFIX and SQLITE_PREFIX from the step
+          # above. The MCP server links OpenSSL dynamically on both.
           export FSQL_REQUIRE_MCP=1   # a release package without the MCP server is a failure, not a warning
           FSQL_DARWIN_ARCH=${{ matrix.fsql_arch }} ./scripts/package-darwin.sh
           ls -l dist/packages
 
-      # Each leg runs on its own architecture, so both can execute the binary they just built.
+      # The x86_64 binary runs under Rosetta.
       - name: Smoke-check fractalsql-sqlite-mcp
         run: |
           set -euo pipefail
@@ -334,13 +331,12 @@ jobs:
               || { echo "FAIL: sqlite3_fractalsql_init missing"; exit 1; }
           echo "ok: ${DYLIB}"
 
-      # Each leg runs on its own architecture, and Homebrew's sqlite3 there is a native binary, so both can .load the
-      # dylib they just built.
+      # The sqlite3 shell matches the dylib's architecture (the Intel one runs under Rosetta).
       - name: Functional test — .load in sqlite3 CLI
         run: |
           set -euo pipefail
           DYLIB="$(pwd)/fractalsql.dylib"
-          SQLITE_BIN="$(brew --prefix sqlite)/bin/sqlite3"
+          SQLITE_BIN="${SQLITE_PREFIX:-$(brew --prefix sqlite)}/bin/sqlite3"
           # Sanity: load the extension, call edition/version, and
           # confirm the sovereign self-search path returns ~0 distance.
           OUT=$("${SQLITE_BIN}" :memory: \

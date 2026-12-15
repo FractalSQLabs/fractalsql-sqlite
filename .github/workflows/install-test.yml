@@ -492,11 +492,11 @@ jobs:
           docker run --rm -v "${{ github.workspace }}:/work" -w /work \
               ubuntu:24.04 bash /work/test-easy-install.sh
 
-  # Intel macOS, built natively on macos-15-intel the way release.yml builds it. The package must carry an x86_64 MCP
-  # server that links OpenSSL dynamically from Homebrew's openssl@3 and needs nothing else outside the system.
+  # Intel macOS, cross-built on Apple Silicon the way release.yml builds it and run under Rosetta. The package must
+  # carry an x86_64 MCP server that links OpenSSL dynamically from openssl@3 and needs nothing else outside the system.
   macos-mcp-intel:
     name: "macOS Intel (x86_64) — MCP build + package"
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -513,10 +513,21 @@ jobs:
       - name: Package the x86_64 tarball
         run: |
           set -euo pipefail
-          brew install sqlite openssl@3
+          bash scripts/ci/build_openssl_x86_64.sh
+          mkdir -p deps/sqlite-prefix/include
+          cp deps/sqlite/sqlite3.h deps/sqlite/sqlite3ext.h deps/sqlite-prefix/include/
           chmod +x scripts/package-darwin.sh
+          OPENSSL_PREFIX=/usr/local/opt/openssl@3 SQLITE_PREFIX="${PWD}/deps/sqlite-prefix" \
           FSQL_DARWIN_ARCH=x86_64 FSQL_REQUIRE_MCP=1 ./scripts/package-darwin.sh
           ls -l dist/packages
+
+      - name: The x86_64 dylib loads in an x86_64 sqlite3 shell
+        run: |
+          set -euo pipefail
+          clang -arch x86_64 -O1 -DSQLITE_ENABLE_MATH_FUNCTIONS deps/sqlite/shell.c deps/sqlite/sqlite3.c \
+              -o "${RUNNER_TEMP}/sqlite3-x86_64" -lm
+          OUT="$("${RUNNER_TEMP}/sqlite3-x86_64" :memory: ".load ${PWD}/fractalsql.dylib" "SELECT fractal_edition();")"
+          test "${OUT}" = "Community" || { echo "FAIL: got '${OUT}'"; exit 1; }
 
       - name: The tarball's MCP server is x86_64, links openssl@3 dynamically, and is complete
         run: |
